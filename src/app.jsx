@@ -31,7 +31,7 @@ import {
   resolveSchedule, buildSections, buildHistoryRows, isTaskDone, countableTasks,
   computeSeries, computeRollingTotal, computeLoadSeries, targetMet,
   suggestDeloadWeek, resolveTesting, SKIP_REASONS, dateKey, daysBetween, getISOWeek,
-  loadKeyFor, labelForLoadKey, groupLoadKeysByName, stepsAutoTicks,
+  loadKeyFor, labelForLoadKey, groupLoadKeysByName, lastLoadsByMovement, slugify, stepsAutoTicks,
 } from "./core/engine.js";
 import { THEMES, THEME_IDS } from "./core/themes.js";
 import { variantsFor } from "./core/patterns.js";
@@ -104,6 +104,17 @@ const PROGRAM = PROGRAM_SOURCE.program;
 const programForDate = makeProgramResolver({
   compiled: COMPILED_PROGRAM, prefix: STORAGE_PREFIX, clientName: CLIENT_NAME,
 });
+
+// Exercise id -> its name in the running programme (old blocks are kept, so old
+// ids still resolve). Falls back to the id itself. Shared by the Progress
+// dropdown and the swap "Last: …" fallback so both group movements the same way.
+function strengthNameFor(id) {
+  for (const block of Object.values(blocksFor(PROGRAM, "strength"))) {
+    const ex = block.exercises.find((e) => e.id === id);
+    if (ex) return ex.name;
+  }
+  return id;
+}
 
 // ==time-input:start
 // Number entry. Plain numbers behave exactly as before (comma or dot decimal).
@@ -1129,16 +1140,9 @@ function AppInner({ setThemeId }) {
         if ((arr || []).some((e) => e?.w != null)) found.add(id);
       });
     });
-    const nameFor = (id) => {
-      for (const block of Object.values(blocksFor(PROGRAM, "strength"))) {
-        const ex = block.exercises.find((e) => e.id === id);
-        if (ex) return ex.name;
-      }
-      return id;
-    };
     // One entry per movement: the same lift logged under several slot ids or
     // swaps is merged into a single line (display only, no data moves).
-    return groupLoadKeysByName([...found], nameFor);
+    return groupLoadKeysByName([...found], strengthNameFor);
   }, [log]);
 
   useEffect(() => {
@@ -1236,6 +1240,15 @@ function AppInner({ setThemeId }) {
     });
     return out;
   }, [log, viewedKey]);
+
+  // Same history, keyed by movement name instead of load key. Only consulted
+  // when a SWAPPED exercise has nothing under its own key yet, so a lift done
+  // in another slot (Bulgarian split squat logged in Session A, swapped in for
+  // hip thrust in Session B) still shows its last numbers.
+  const lastLoadsMovement = useMemo(
+    () => lastLoadsByMovement(log, viewedKey, strengthNameFor),
+    [log, viewedKey],
+  );
 
   // The most recent earlier note per exercise, with the day it was written.
   // Keyed by the exercise's own id, never by the swapped variant, so the note
@@ -2175,9 +2188,13 @@ function AppInner({ setThemeId }) {
                               {section.cat === "strength" && (() => {
                                 const count = setCountFor(task, ramp);
                                 const lk = loadKeyFor(task.id, rec);
-                                const last = lastLoads[lk];
-                                const lastNote = lastExNotes[task.id];
                                 const swapped = Boolean(sub?.name);
+                                const ownLast = lastLoads[lk];
+                                // Swap with no history in this slot: borrow the newest
+                                // log of the same movement from anywhere else.
+                                const last = ownLast || (swapped ? lastLoadsMovement[slugify(sub.name)] : undefined);
+                                const lastFromElsewhere = Boolean(last && !ownLast);
+                                const lastNote = lastExNotes[task.id];
                                 return (
                                   <>
                                     {lastNote && (
@@ -2190,7 +2207,7 @@ function AppInner({ setThemeId }) {
                                     )}
                                     {last && (
                                       <p style={{ color: TEXT_MUTED }} className="text-[11px]">
-                                        Last: {last.entries.map((e) => (e?.w != null ? `${e.w}${e.r != null ? `×${e.r}` : ""}` : "–")).join(", ")}
+                                        {lastFromElsewhere ? "Last (in another session): " : "Last: "}{last.entries.map((e) => (e?.w != null ? `${e.w}${e.r != null ? `×${e.r}` : ""}` : "–")).join(", ")}
                                         {" · "}{daysBetween(last.dateObj, viewedDate)}d ago
                                       </p>
                                     )}

@@ -66,6 +66,7 @@ node test-history-versions.mjs       # MUST end "0 failed" — each day on its o
 node test-wearable-scope.mjs         # MUST end "0 failed" — wearable rows belong to one person
 node test-notes.mjs                  # MUST end "0 failed" — typed notes survive a reload
 node test-block-sports.mjs           # MUST end "0 failed" — a planned session names the watch sports that fill it
+node test-swap-last.mjs              # MUST end "0 failed" — a swap shows the last log of the same movement
 npm run build                        # esbuild + tailwind, both, already wired
 ```
 

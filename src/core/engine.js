@@ -712,6 +712,33 @@ export function labelForLoadKey(key, baseNameFor) {
  * swap slug, because the programme spelling is the one the lifter knows.
  * Returns [{ id, name, keys }] sorted by name; `id` is "name:<slug>".
  */
+/**
+ * The most recent logged sets per MOVEMENT (not per load key), from days
+ * strictly before `beforeKey`. Keyed by the slugified movement name, using the
+ * same name rule as groupLoadKeysByName, so "lo-1" (Bulgarian split squat) and
+ * "lo-2::bulgarian-split-squat" land on the same entry.
+ *
+ * Used as a fallback for the "Last: …" line when a swapped exercise has no
+ * history under its own key yet — e.g. hip thrust swapped to Bulgarian split
+ * squat in Session B, while every earlier Bulgarian split squat was logged
+ * under its Session A slot. Read only: no log data moves.
+ * Returns { [slug]: { dateObj, entries, key } }.
+ */
+export function lastLoadsByMovement(log, beforeKey, baseNameFor) {
+  const out = {};
+  Object.keys(log || {}).sort().forEach((dstr) => {
+    if (dstr >= beforeKey) return;
+    Object.entries((log[dstr] && log[dstr].loads) || {}).forEach(([key, arr]) => {
+      if (!(arr || []).some((e) => e && (e.w != null || e.r != null))) return;
+      const slug = slugify(labelForLoadKey(key, baseNameFor));
+      if (!slug) return;
+      const [y, m, d] = dstr.split("-").map(Number);
+      out[slug] = { dateObj: new Date(y, m - 1, d), entries: arr, key };
+    });
+  });
+  return out;
+}
+
 export function groupLoadKeysByName(keys, baseNameFor) {
   const groups = new Map();
   for (const key of keys) {

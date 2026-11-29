@@ -413,16 +413,16 @@ const CONSENT_UI = {
     c2AskIntro: "Ouran tai Polarin yhdistäminen vaatii ensin suostumuksesi.",
     given: (d) => `Annettu ${d}`,
     outdated: (d, v) => `Annettu ${d} vanhemmalle tekstille (${v}). Vahvista uudelleen jatkaaksesi.`,
-    withdrawn: (d) => `Peruttu ${d}`,
+    withdrawn: (d) => `Peruutettu ${d}`,
     none: "Ei annettu",
-    withdraw: "Peru",
+    withdraw: "Peruuta",
     withdrawC1:
       "Tämä päättää valmennuksen. Valmentajasi menettää pääsyn tietoihisi heti, älylaiteyhteydet ja sovellukseen tallennettu älylaitehistoria poistetaan, ja sinut kirjataan ulos. Harjoituslokisi säilyy tällä puhelimella. Pilvessä olevat tiedot poistetaan 6 kuukauden kuluttua valmennuksen päättymisestä tai aiemmin pyynnöstä: juha@yellowg.fi.",
     withdrawC2:
       "Tämä katkaisee Oura- ja Polar-yhteydet ja poistaa sovellukseen tallennetun älylaitehistorian. Oura- tai Polar-sovelluksessa olevat tietosi eivät muutu.",
-    withdrawC1Go: "Peru ja kirjaudu ulos",
-    withdrawC2Go: "Peru ja poista",
-    withdrawnC1: "Suostumus peruttu ja valmennus päättynyt. Sinut on kirjattu ulos; harjoituslokisi on yhä tällä puhelimella.",
+    withdrawC1Go: "Peruuta ja kirjaudu ulos",
+    withdrawC2Go: "Peruuta ja poista",
+    withdrawnC1: "Suostumus peruutettu ja valmennus päättynyt. Sinut on kirjattu ulos; harjoituslokisi on yhä tällä puhelimella.",
     unknown: "Suostumuksiasi ei voitu tarkistaa. Mitään ei lähetetä ennen kuin ne on tarkistettu; sovellus yrittää uudelleen, kun yhteys palaa.",
   },
 };

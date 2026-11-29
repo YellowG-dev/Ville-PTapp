@@ -28,6 +28,12 @@ let store = null;      // the app's store, for persisting the pending queue
 let userId = null;     // null = signed out = sync disabled
 let timer = null;
 let listener = null;
+// The consent gate (Step 10 Phase 3). While false, nothing is uploaded: the
+// queue is kept, intact, and goes up once the person has given consent C1 on
+// the current text. Reads (pullAndMerge) are not affected. Reset to false on
+// every configureSync, so a new sign-in starts closed until the app has read
+// that person's consents and found C1 current.
+let uploadsAllowed = false;
 
 // Pending changes waiting to reach the server. Persisted, so a session logged
 // in a basement survives the app being closed.
@@ -74,6 +80,7 @@ export async function configureSync({ store: s, userId: uid, onStateChange }) {
   store = s || store;
   listener = onStateChange || listener;
   userId = uid || null;
+  uploadsAllowed = false;
 
   if (store) {
     const saved = await store.loadJSON(PENDING_KEY, null);
@@ -87,6 +94,19 @@ export async function configureSync({ store: s, userId: uid, onStateChange }) {
   }
   state = { ...state, status: userId ? "idle" : "offline" };
   announce();
+}
+
+/**
+ * Open or close the upload gate. The app opens it only after the person's
+ * consents were read and C1 is current; it closes it on withdrawal. Opening it
+ * does not upload by itself — the caller flushes.
+ */
+export function setUploadsAllowed(allowed) {
+  uploadsAllowed = Boolean(allowed);
+}
+
+export function uploadsAreAllowed() {
+  return uploadsAllowed;
 }
 
 export function isSyncing() {
@@ -206,6 +226,8 @@ function flushSoon() {
 export async function flushNow() {
   const c = getClient();
   if (!c || !userId) return;
+  // No consent, no upload — and no network call. The queue stays as it is.
+  if (!uploadsAllowed) return;
   if (countPending() === 0) return;
 
   state = { ...state, status: "syncing" };

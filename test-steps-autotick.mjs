@@ -159,6 +159,13 @@ const wearDays = [
   { user_id: OTHER, vendor: "oura", day: K(3), steps: 50000 },        // someone else's row: ignored
   { user_id: UID, vendor: "oura", day: K(4), steps: 20000 },          // version without auto
 ];
+// Step 10 Phase 3: uploads need a current C1 (and wearable syncing a current
+// C2), so the stubbed person has both on the current text.
+const { CONSENT_VERSION } = await import("./src/core/consent.js");
+const consentRows = ["C1", "C2"].map((code) => ({
+  id: `consent-${code}`, user_id: UID, code, text_version: CONSENT_VERSION, language: "en",
+  given_at: new Date().toISOString(), ended_at: null, end_reason: null,
+}));
 const cloudLog = {
   [K(0)]: { done: { "cloud-tick": true }, notes: "From the other phone", numbers: { "cloud-num": 7 } },
   [K(2)]: { done: { [AUTO_ID]: false } },
@@ -179,6 +186,7 @@ async function boot({ pullFails }) {
       if (pullFails) { status = 500; json = { message: "stubbed failure", code: "XX000" }; }
       else json = Object.entries(cloudLog).map(([d, payload]) => ({ day: d, payload }));
     } else if (u.includes("/rest/v1/user_settings")) json = pullFails ? [] : null;
+    else if (u.includes("/rest/v1/consents")) json = consentRows;
     else if (u.includes("/rest/v1/wearable_connections")) json = [{ user_id: UID, vendor: "oura", status: "active", connected_at: null, last_synced_at: new Date().toISOString() }];
     else if (u.includes("/rest/v1/wearable_days")) json = wearDays;
     else if (u.includes("/functions/v1/")) json = { ok: true };

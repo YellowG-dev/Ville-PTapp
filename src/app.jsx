@@ -39,11 +39,13 @@ import { computeStreak, buildHeatmapCells } from "./core/stats.js";
 import { createStore, localStorageAdapter } from "./core/storage.js";
 import { removeActivityOverride } from "./core/overrides.js";
 import { isConfigured, currentUser, onAuthChange, sendMagicLink, verifyCode, signOut,
-         getCoachSharing, setCoachSharing } from "./core/supabase.js";
+         getCoachSharing, setCoachSharing,
+         fetchConsents, giveConsent, withdrawConsent } from "./core/supabase.js";
 import {
   configureSync, pullAndMerge, queueLogDay, queueOverrideChanges,
-  queueSettings, flushNow, watchConnectivity,
+  queueSettings, flushNow, watchConnectivity, setUploadsAllowed,
 } from "./core/sync.js";
+import { CONSENT_TEXTS, NOTICE_URL, consentState } from "./core/consent.js";
 import {
   matchDay, activityFromWorkout, zoneBpm, weeklyCardioMinutes, isCardioActivity,
   plannedChanged, extrasSubtitle, resultWritesFromWorkout,
@@ -338,6 +340,242 @@ function setCountFor(task, ramp) {
   return ramp ? Math.max(1, task.sets - 1) : task.sets;
 }
 
+/* ------------------------------- Consents -------------------------------- */
+// Step 10 Phase 3. The consent texts themselves are in core/consent.js (shared
+// with the Coach, verbatim, versioned). These are the words around them, in the
+// two languages the consents are recorded in.
+
+function defaultConsentLang() {
+  try {
+    const l = (typeof navigator !== "undefined" && navigator.language) || "";
+    return /^fi/i.test(l) ? "fi" : "en";
+  } catch (e) {
+    return "en";
+  }
+}
+
+function fmtConsentDate(v) {
+  const d = new Date(v || "");
+  if (isNaN(d.getTime())) return "—";
+  return `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`;
+}
+
+const CONSENT_UI = {
+  en: {
+    title: "Your consent",
+    changedTitle: "The consent texts have changed",
+    intro: "Your training log is saved to your account and shared with your coach only with your consent.",
+    changed: "Please read them and confirm again to keep using your account.",
+    notice: "Privacy notice",
+    cont: "Continue",
+    saving: "Saving…",
+    withoutAccount: "Use without an account",
+    back: "Back",
+    c2Decline:
+      "Continuing without wearable consent disconnects Oura / Polar and deletes the wearable history stored in the app. Your data in the Oura or Polar app is not affected.",
+    disconnectDelete: "Disconnect and delete",
+    declineConfirm:
+      "Use the app without an account? You are signed out on this phone. Your training log stays here and the app keeps working, but nothing is saved to your account or shared with your coach.",
+    signOut: "Sign out",
+    declined: "Signed out. The app works on this phone without an account.",
+    c2AskIntro: "Connecting Oura or Polar needs your consent first.",
+    given: (d) => `Given ${d}`,
+    outdated: (d, v) => `Given ${d} on an older text (${v}). Confirm again to continue.`,
+    withdrawn: (d) => `Withdrawn ${d}`,
+    none: "Not given",
+    withdraw: "Withdraw",
+    withdrawC1:
+      "This ends coaching. Your coach loses access now, wearable connections and the wearable history in the app are deleted, and you are signed out. Your training log stays on this phone. Data in the cloud is deleted 6 months after coaching ends, or earlier on request: juha@yellowg.fi.",
+    withdrawC2:
+      "This disconnects Oura and Polar and deletes the wearable history stored in the app. Your data in the Oura or Polar app is not affected.",
+    withdrawC1Go: "Withdraw and sign out",
+    withdrawC2Go: "Withdraw and delete",
+    withdrawnC1: "Consent withdrawn and coaching ended. You are signed out; your training log is still on this phone.",
+    unknown: "Your consents could not be checked. Nothing is uploaded until they are; the app tries again when it is back online.",
+  },
+  fi: {
+    title: "Suostumuksesi",
+    changedTitle: "Suostumustekstit ovat muuttuneet",
+    intro: "Harjoitustietosi tallennetaan tilillesi ja jaetaan valmentajallesi vain suostumuksellasi.",
+    changed: "Lue ne ja vahvista uudelleen, jotta voit jatkaa tilisi käyttöä.",
+    notice: "Tietosuojaseloste",
+    cont: "Jatka",
+    saving: "Tallennetaan…",
+    withoutAccount: "Käytä ilman tiliä",
+    back: "Takaisin",
+    c2Decline:
+      "Jos jatkat ilman älylaitesuostumusta, Oura- / Polar-yhteys katkaistaan ja sovellukseen tallennettu älylaitehistoria poistetaan. Oura- tai Polar-sovelluksessa olevat tietosi eivät muutu.",
+    disconnectDelete: "Katkaise ja poista",
+    declineConfirm:
+      "Käytetäänkö sovellusta ilman tiliä? Sinut kirjataan ulos tällä puhelimella. Harjoituslokisi säilyy täällä ja sovellus toimii edelleen, mutta mitään ei tallenneta tilillesi eikä jaeta valmentajallesi.",
+    signOut: "Kirjaudu ulos",
+    declined: "Kirjauduttu ulos. Sovellus toimii tällä puhelimella ilman tiliä.",
+    c2AskIntro: "Ouran tai Polarin yhdistäminen vaatii ensin suostumuksesi.",
+    given: (d) => `Annettu ${d}`,
+    outdated: (d, v) => `Annettu ${d} vanhemmalle tekstille (${v}). Vahvista uudelleen jatkaaksesi.`,
+    withdrawn: (d) => `Peruttu ${d}`,
+    none: "Ei annettu",
+    withdraw: "Peru",
+    withdrawC1:
+      "Tämä päättää valmennuksen. Valmentajasi menettää pääsyn tietoihisi heti, älylaiteyhteydet ja sovellukseen tallennettu älylaitehistoria poistetaan, ja sinut kirjataan ulos. Harjoituslokisi säilyy tällä puhelimella. Pilvessä olevat tiedot poistetaan 6 kuukauden kuluttua valmennuksen päättymisestä tai aiemmin pyynnöstä: juha@yellowg.fi.",
+    withdrawC2:
+      "Tämä katkaisee Oura- ja Polar-yhteydet ja poistaa sovellukseen tallennetun älylaitehistorian. Oura- tai Polar-sovelluksessa olevat tietosi eivät muutu.",
+    withdrawC1Go: "Peru ja kirjaudu ulos",
+    withdrawC2Go: "Peru ja poista",
+    withdrawnC1: "Suostumus peruttu ja valmennus päättynyt. Sinut on kirjattu ulos; harjoituslokisi on yhä tällä puhelimella.",
+    unknown: "Suostumuksiasi ei voitu tarkistaa. Mitään ei lähetetä ennen kuin ne on tarkistettu; sovellus yrittää uudelleen, kun yhteys palaa.",
+  },
+};
+
+// These five take the live theme as a prop from AppInner (its useTheme() value),
+// so a theme switch reaches them like everything else.
+function ConsentLangSwitch({ theme, lang, onLang }) {
+  const { BORDER, ACCENT, ON_ACCENT, TEXT_SECONDARY } = theme;
+  return (
+    <div className="flex shrink-0 gap-1" role="group" aria-label="Language / Kieli">
+      {["fi", "en"].map((l) => (
+        <button key={l} type="button" onClick={() => onLang(l)} aria-pressed={lang === l}
+                style={{ background: lang === l ? ACCENT : "transparent", color: lang === l ? ON_ACCENT : TEXT_SECONDARY,
+                         borderColor: BORDER }}
+                className="text-[11px] font-semibold px-2 py-1 rounded-lg border">
+          {l.toUpperCase()}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ConsentBox({ theme, code, lang, checked, onChange }) {
+  const { CARD, BORDER, ACCENT, TEXT_SECONDARY } = theme;
+  const text = CONSENT_TEXTS[code];
+  return (
+    <label style={{ background: CARD, borderColor: checked ? ACCENT : BORDER }}
+           className="block rounded-2xl border p-3 mt-3 cursor-pointer">
+      <span className="flex items-start gap-2.5">
+        <input type="checkbox" data-consent={code} checked={checked}
+               onChange={(e) => onChange(e.target.checked)}
+               style={{ accentColor: ACCENT }} className="mt-0.5 w-4 h-4 shrink-0" />
+        <span className="min-w-0">
+          <span className="block text-sm font-semibold">{text[`title_${lang}`]}</span>
+          <span style={{ color: TEXT_SECONDARY }} className="block text-xs mt-1 leading-relaxed">{text[lang]}</span>
+        </span>
+      </span>
+    </label>
+  );
+}
+
+function ConsentConfirm({ theme, text, backLabel, goLabel, onBack, onGo, busy }) {
+  const { CARD, BORDER, ACCENT, ON_ACCENT } = theme;
+  return (
+    <div role="alertdialog" style={{ background: CARD, borderColor: ACCENT }} className="rounded-2xl border p-3 mt-4">
+      <p className="text-xs leading-relaxed">{text}</p>
+      <div className="flex gap-1.5 mt-3">
+        <button type="button" onClick={onBack} disabled={busy} style={{ borderColor: BORDER }}
+                className="flex-1 text-xs font-semibold py-2 rounded-lg border">{backLabel}</button>
+        <button type="button" onClick={onGo} disabled={busy}
+                style={{ background: ACCENT, color: ON_ACCENT, opacity: busy ? 0.6 : 1 }}
+                className="flex-1 text-xs font-semibold py-2 rounded-lg">{goLabel}</button>
+      </div>
+    </div>
+  );
+}
+
+// Full screen, over the app, signed in only. Shown when C1 is not current;
+// answered once. Declining signs out and leaves the log on the phone.
+function ConsentScreen({ theme, lang, onLang, outdated, showC2, busy, error, onAccept, onDecline }) {
+  const { BG, TEXT_PRIMARY, TEXT_SECONDARY, ACCENT, ON_ACCENT, BORDER, FONT_DISPLAY, FONT_BODY } = theme;
+  const t = CONSENT_UI[lang];
+  const [c1, setC1] = useState(false);
+  const [c2, setC2] = useState(false);
+  const [ask, setAsk] = useState(null); // "c2" | "decline" | null
+  const proceed = () => {
+    if (!c1 || busy) return;
+    if (showC2 && !c2) { setAsk("c2"); return; }
+    onAccept({ c2: showC2 && c2, dropWearables: false });
+  };
+  return (
+    <div role="dialog" aria-modal="true" aria-labelledby="consent-title" data-consent-screen=""
+         style={{ background: BG, color: TEXT_PRIMARY, fontFamily: FONT_BODY }}
+         className="fixed inset-0 z-50 overflow-y-auto">
+      <div className="max-w-md mx-auto px-4 pt-6 pb-10">
+        <div className="flex items-start justify-between gap-3">
+          <h2 id="consent-title" style={{ fontFamily: FONT_DISPLAY }} className="text-xl font-bold">
+            {outdated ? t.changedTitle : t.title}
+          </h2>
+          <ConsentLangSwitch theme={theme} lang={lang} onLang={onLang} />
+        </div>
+        <p style={{ color: TEXT_SECONDARY }} className="text-xs mt-2 leading-relaxed">
+          {t.intro}{" "}
+          <a href={NOTICE_URL} target="_blank" rel="noopener noreferrer" style={{ color: ACCENT }}
+             className="underline">{t.notice}</a>
+        </p>
+        {outdated && <p style={{ color: TEXT_SECONDARY }} className="text-xs mt-1 leading-relaxed">{t.changed}</p>}
+
+        <ConsentBox theme={theme} code="C1" lang={lang} checked={c1} onChange={setC1} />
+        {showC2 && <ConsentBox theme={theme} code="C2" lang={lang} checked={c2} onChange={(v) => { setC2(v); setAsk(null); }} />}
+
+        {error && <p role="alert" style={{ color: ACCENT }} className="text-xs mt-3">{error}</p>}
+
+        {ask === "c2" ? (
+          <ConsentConfirm theme={theme} text={t.c2Decline} backLabel={t.back} goLabel={t.disconnectDelete} busy={busy}
+                          onBack={() => setAsk(null)} onGo={() => onAccept({ c2: false, dropWearables: true })} />
+        ) : ask === "decline" ? (
+          <ConsentConfirm theme={theme} text={t.declineConfirm} backLabel={t.back} goLabel={t.signOut} busy={busy}
+                          onBack={() => setAsk(null)} onGo={onDecline} />
+        ) : (
+          <div className="mt-4 space-y-2">
+            <button type="button" onClick={proceed} disabled={!c1 || busy}
+                    style={{ background: ACCENT, color: ON_ACCENT, opacity: !c1 || busy ? 0.5 : 1 }}
+                    className="w-full text-sm font-semibold py-2.5 rounded-xl">
+              {busy ? t.saving : t.cont}
+            </button>
+            <button type="button" onClick={() => setAsk("decline")} disabled={busy}
+                    style={{ borderColor: BORDER, color: TEXT_SECONDARY }}
+                    className="w-full text-xs font-semibold py-2 rounded-xl border">
+              {t.withoutAccount}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Connect without a current C2: the C2 text first, ticked, then the connect.
+function C2Prompt({ theme, vendor, lang, onLang, busy, error, onBack, onGive }) {
+  const { BG, CARD, BORDER, TEXT_PRIMARY, TEXT_SECONDARY, ACCENT, ON_ACCENT, FONT_DISPLAY, FONT_BODY } = theme;
+  const t = CONSENT_UI[lang];
+  const [ok, setOk] = useState(false);
+  return (
+    <div role="dialog" aria-modal="true" aria-labelledby="c2-title" data-c2-prompt=""
+         style={{ background: BG, fontFamily: FONT_BODY }}
+         className="fixed inset-0 z-50 overflow-y-auto flex items-start justify-center px-4 py-10">
+      <div style={{ background: BG, borderColor: BORDER, color: TEXT_PRIMARY }} className="w-full max-w-md rounded-2xl border p-4">
+        <div className="flex items-start justify-between gap-3">
+          <h2 id="c2-title" style={{ fontFamily: FONT_DISPLAY }} className="text-base font-bold">
+            {vendor === "polar" ? "Polar" : "Oura"}
+          </h2>
+          <ConsentLangSwitch theme={theme} lang={lang} onLang={onLang} />
+        </div>
+        <p style={{ color: TEXT_SECONDARY }} className="text-xs mt-1">
+          {t.c2AskIntro}{" "}
+          <a href={NOTICE_URL} target="_blank" rel="noopener noreferrer" style={{ color: ACCENT }}
+             className="underline">{t.notice}</a>
+        </p>
+        <ConsentBox theme={theme} code="C2" lang={lang} checked={ok} onChange={setOk} />
+        {error && <p role="alert" style={{ color: ACCENT }} className="text-xs mt-3">{error}</p>}
+        <div className="flex gap-1.5 mt-4">
+          <button type="button" onClick={onBack} disabled={busy} style={{ borderColor: BORDER, background: CARD }}
+                  className="flex-1 text-xs font-semibold py-2 rounded-lg border">{t.back}</button>
+          <button type="button" onClick={onGive} disabled={!ok || busy}
+                  style={{ background: ACCENT, color: ON_ACCENT, opacity: !ok || busy ? 0.5 : 1 }}
+                  className="flex-1 text-xs font-semibold py-2 rounded-lg">{busy ? t.saving : t.cont}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /* ---------------------------------- App ---------------------------------- */
 
 function AppInner({ setThemeId }) {
@@ -407,6 +645,79 @@ function AppInner({ setThemeId }) {
   // one-tick record. Signed out, or a failed pull, leaves it false all session.
   const [cloudMerged, setCloudMerged] = useState(false);
 
+  // Consents (Step 10 Phase 3). Nothing of a signed-in person reaches the cloud
+  // until their consents were read and C1 is current on the current text.
+  //   status "idle"     signed out, or not checked yet
+  //   status "unknown"  the read failed (offline etc.): NO screen, uploads stay
+  //                     off, retried when the app is back online or in front.
+  //                     A failed read must never lock anyone out of their log.
+  //   status "loaded"   rows are this person's consent rows
+  const [consent, setConsent] = useState({ uid: null, status: "idle", rows: [] });
+  const [consentLang, setConsentLang] = useState(defaultConsentLang);
+  const [consentBusy, setConsentBusy] = useState(false);
+  const [consentError, setConsentError] = useState("");
+  // Wearable connect asked for C2 first: the vendor waiting, or null.
+  const [c2Ask, setC2Ask] = useState(null);
+  // Settings → Privacy and consents: the withdrawal being confirmed, or null.
+  const [withdrawAsk, setWithdrawAsk] = useState(null);
+  const consentFetchRef = useRef(null);
+  const consentStates = useMemo(() => consentState(consent.rows), [consent.rows]);
+  const consentLoaded = Boolean(authUser) && consent.status === "loaded" && consent.uid === authUser.id;
+  const c1Current = consentLoaded && consentStates.C1 === "current";
+  // Wearable syncing writes the person's vendor data into the cloud, so it needs
+  // both: C1 (anything at all) and C2 (wearables specifically).
+  const wearAllowed = c1Current && consentStates.C2 === "current";
+
+  // Reads this person's consents and opens or closes the upload gate to match.
+  // Stable (no dependencies) so the cloud-sync effect below can call it.
+  const checkConsents = useCallback(async (uid) => {
+    if (!uid || consentFetchRef.current === uid) return;
+    consentFetchRef.current = uid;
+    try {
+      const r = await fetchConsents();
+      // Signed out or switched account while the read was out: not ours.
+      if (syncedUserRef.current !== uid) return;
+      if (!r.ok) {
+        setUploadsAllowed(false);
+        setConsent((prev) => (prev.uid === uid && prev.status === "loaded" ? prev : { uid, status: "unknown", rows: [] }));
+        return;
+      }
+      const rows = r.data.filter((row) => row && row.user_id === uid);
+      const st = consentState(rows);
+      setConsent({ uid, status: "loaded", rows });
+      setUploadsAllowed(st.C1 === "current");
+      if (st.C1 === "current") flushNow();
+    } finally {
+      if (consentFetchRef.current === uid) consentFetchRef.current = null;
+    }
+  }, []);
+
+  // Signed out: there are no consents to know about, and the gate is closed.
+  useEffect(() => {
+    if (!authUser) {
+      setConsent({ uid: null, status: "idle", rows: [] });
+      setConsentError("");
+      setC2Ask(null);
+      setWithdrawAsk(null);
+    }
+  }, [authUser]);
+
+  // A failed read is retried when the app comes back online or to the front.
+  useEffect(() => {
+    if (!authUser || consent.status !== "unknown" || consent.uid !== authUser.id) return undefined;
+    const uid = authUser.id;
+    const retry = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      checkConsents(uid);
+    };
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", retry);
+    return () => {
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", retry);
+    };
+  }, [authUser, consent.status, consent.uid, checkConsents]);
+
   // Sharing state follows the session. Signed out, there is nothing to ask
   // about; signed in, this is read once rather than watched, because the only
   // thing that changes it is the toggle below.
@@ -433,12 +744,16 @@ function AppInner({ setThemeId }) {
   const [wearMsg, setWearMsg] = useState("");
   const wearSyncedRef = useRef(null);
   const lastWearSyncRef = useRef(0);
+  // Which user's first wearable read has finished (either way). The consent
+  // screen waits for it, so it knows whether to offer C2.
+  const [wearLoadedFor, setWearLoadedFor] = useState(null);
 
   useEffect(() => {
     let dead = false;
     if (!authUser) {
       setWearables({ connections: [], days: [], workouts: [] });
       wearSyncedRef.current = null;
+      setWearLoadedFor(null);
       return;
     }
     (async () => {
@@ -446,9 +761,15 @@ function AppInner({ setThemeId }) {
       // so an unfiltered read here hands him his clients' rows as if they were
       // his own. See loadWearables.
       const first = await loadWearables(authUser.id);
-      if (dead || !first.ok) return;
+      if (dead) return;
+      setWearLoadedFor(authUser.id);
+      if (!first.ok) return;
       setWearables(first);
 
+      // Reading what is stored needs no consent; asking Oura or Polar for more
+      // writes it to the cloud, so that waits for C1 and C2 (Step 10 Phase 3).
+      // This effect re-runs when wearAllowed turns true.
+      if (!wearAllowed) return;
       // Once per signed-in session, not on every re-render.
       if (wearSyncedRef.current === authUser.id) return;
       wearSyncedRef.current = authUser.id;
@@ -461,13 +782,13 @@ function AppInner({ setThemeId }) {
       if (!dead && after.ok) setWearables(after);
     })();
     return () => { dead = true; };
-  }, [authUser]);
+  }, [authUser, wearAllowed]);
 
   // Coming back to the app (a tab left open, a PWA resumed) re-syncs when the
   // last sync is more than 10 minutes old, so a session finished since launch
   // appears without a restart. Failure leaves everything as it was.
   useEffect(() => {
-    if (!authUser) return undefined;
+    if (!authUser || !wearAllowed) return undefined;
     let dead = false;
     const onVisible = async () => {
       if (document.visibilityState !== "visible") return;
@@ -486,7 +807,7 @@ function AppInner({ setThemeId }) {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => { dead = true; document.removeEventListener("visibilitychange", onVisible); };
-  }, [authUser]);
+  }, [authUser, wearAllowed]);
 
   const recovery = useMemo(
     () => buildRecovery(wearables.days, wearables.workouts, authUser?.id || null),
@@ -550,18 +871,23 @@ function AppInner({ setThemeId }) {
       // Returns null if offline or the fetch failed — in which case the local
       // copy is left exactly as it is. Never a reason to lose anything.
       const merged = await pullAndMerge({ log: l, overrides: ov, settings: s });
-      if (!merged) return;
+      if (merged) {
+        setLog(merged.log);
+        setOverrides(merged.overrides);
+        setSettings(merged.settings);
+        setHrMaxDraft(merged.settings?.hrMax != null ? String(merged.settings.hrMax) : "");
+        store.saveJSON("log", merged.log);
+        store.saveJSON("overrides", merged.overrides);
+        store.saveJSON("settings", merged.settings);
+        // Still the same user? A sign-out or switch during the pull must not
+        // open the gate for whoever is signed in now.
+        if (syncedUserRef.current === uid) setCloudMerged(true);
+      }
 
-      setLog(merged.log);
-      setOverrides(merged.overrides);
-      setSettings(merged.settings);
-      setHrMaxDraft(merged.settings?.hrMax != null ? String(merged.settings.hrMax) : "");
-      store.saveJSON("log", merged.log);
-      store.saveJSON("overrides", merged.overrides);
-      store.saveJSON("settings", merged.settings);
-      // Still the same user? A sign-out or switch during the pull must not
-      // open the gate for whoever is signed in now.
-      if (syncedUserRef.current === uid) setCloudMerged(true);
+      // Consents, after the merge, whether or not the pull worked. configureSync
+      // above closed the upload gate; only a current C1 opens it again. A failed
+      // read keeps it closed and shows no screen (retried later).
+      await checkConsents(uid);
     };
 
     // Programme delivery. Runs after the log merge because it is the less urgent
@@ -1315,6 +1641,140 @@ function AppInner({ setThemeId }) {
 
   /* --------------------------------- Render -------------------------------- */
 
+  /* ------------------------------- Consents ------------------------------- */
+  // Step 10 Phase 3. Plain functions, not hooks: they run on a tap.
+
+  const hasWearable = (wearables.connections || []).some((c) => c.status !== "revoked");
+
+  // Sign out on this device. Local data is never touched; the gate closes first
+  // so nothing can go up in between.
+  const signOutHere = async (msg) => {
+    setUploadsAllowed(false);
+    await signOut();
+    syncedUserRef.current = null;
+    setAuthMsg(msg);
+  };
+
+  // After a give or withdraw: read the rows back so the screen and Settings
+  // show what the database holds. If that read fails, `fallback` (built from
+  // what the calls returned) stands in, so a good answer is never lost to a
+  // bad connection a second later.
+  const settleConsents = async (uid, fallback) => {
+    const again = await fetchConsents();
+    if (syncedUserRef.current !== uid) return null;
+    const rows = again.ok ? again.data.filter((r) => r && r.user_id === uid) : fallback;
+    setConsent({ uid, status: "loaded", rows });
+    const st = consentState(rows);
+    setUploadsAllowed(st.C1 === "current");
+    if (st.C1 === "current") flushNow();
+    return st;
+  };
+
+  // Rows as they stand after `given` rows were recorded and `ended` codes ended.
+  // give_consent returns the existing row when the same text was already given,
+  // so a returned row replaces its old copy rather than ending it.
+  const rowsAfter = (rows, given, ended) => {
+    const now = new Date().toISOString();
+    const g = given.filter(Boolean);
+    const out = (rows || [])
+      .filter((r) => !g.some((x) => x.id === r.id))
+      .map((r) => {
+        if (r.ended_at != null) return r;
+        if (ended.includes(r.code)) return { ...r, ended_at: now, end_reason: "withdrawn" };
+        if (g.some((x) => x.code === r.code)) return { ...r, ended_at: now, end_reason: "superseded" };
+        return r;
+      });
+    return [...out, ...g];
+  };
+
+  const reloadWearables = async () => {
+    const after = await loadWearables(authUser?.id);
+    if (after.ok) setWearables(after);
+  };
+
+  // The consent screen's Continue. `c2` = the C2 box was ticked; `dropWearables`
+  // = it was shown, not ticked, and the person confirmed disconnecting.
+  const acceptConsents = async ({ c2, dropWearables }) => {
+    const uid = authUser?.id;
+    if (!uid || consentBusy) return;
+    setConsentBusy(true);
+    setConsentError("");
+    const given = [];
+    const fail = (e) => { setConsentBusy(false); setConsentError(e || "Could not save. Check your connection and try again."); };
+    const r1 = await giveConsent("C1", consentLang);
+    if (!r1.ok) return fail(r1.error);
+    given.push(r1.data);
+    if (c2) {
+      const r2 = await giveConsent("C2", consentLang);
+      if (!r2.ok) return fail(r2.error);
+      given.push(r2.data);
+    }
+    if (dropWearables) {
+      const rw = await withdrawConsent("C2");
+      if (!rw.ok) return fail(rw.error);
+      await reloadWearables();
+    }
+    await settleConsents(uid, rowsAfter(consent.rows, given, dropWearables ? ["C2"] : []));
+    setConsentBusy(false);
+  };
+
+  // Connect (Oura or Polar) needs a current C2. Without it, the C2 text is shown
+  // first; this runs once it has been given.
+  const startConnect = async (vendor) => {
+    setWearBusy(vendor);
+    setWearMsg("Opening…");
+    const r = await connectUrl(vendor);
+    setWearBusy(null);
+    if (r.ok && r.url) window.location.href = r.url;
+    else setWearMsg(r.error || "Could not start.");
+  };
+
+  const giveC2ThenConnect = async (vendor) => {
+    const uid = authUser?.id;
+    if (!uid || consentBusy) return;
+    setConsentBusy(true);
+    setConsentError("");
+    const r = await giveConsent("C2", consentLang);
+    if (!r.ok) {
+      setConsentBusy(false);
+      setConsentError(r.error || "Could not save. Check your connection and try again.");
+      return;
+    }
+    await settleConsents(uid, rowsAfter(consent.rows, [r.data], []));
+    setConsentBusy(false);
+    setC2Ask(null);
+    await startConnect(vendor);
+  };
+
+  // Settings → Privacy and consents → Withdraw, after its confirm.
+  const confirmWithdraw = async (code) => {
+    const uid = authUser?.id;
+    if (!uid || consentBusy) return;
+    setConsentBusy(true);
+    setConsentError("");
+    if (code === "C1") setUploadsAllowed(false); // ending coaching: nothing more goes up
+    const r = await withdrawConsent(code);
+    if (!r.ok) {
+      setConsentBusy(false);
+      setConsentError(r.error || "Could not withdraw. Check your connection and try again.");
+      if (code === "C1") setUploadsAllowed(c1Current); // nothing changed: back as it was
+      return;
+    }
+    setWithdrawAsk(null);
+    if (code === "C2") {
+      await reloadWearables();
+      await settleConsents(uid, rowsAfter(consent.rows, [], ["C2"]));
+      setConsentBusy(false);
+      setWearMsg("");
+      return;
+    }
+    setConsentBusy(false);
+    await signOutHere(CONSENT_UI[consentLang].withdrawnC1);
+  };
+
+  const consentScreenOpen =
+    consentLoaded && !c1Current && wearLoadedFor === authUser.id;
+
   if (loading) {
     return (
       <div style={{ background: BG }} className="min-h-screen flex items-center justify-center">
@@ -1334,6 +1794,20 @@ function AppInner({ setThemeId }) {
   return (
     <div style={{ background: BG, fontFamily: FONT_BODY, color: TEXT_PRIMARY }} className="min-h-screen w-full pb-12">
       <FontImport />
+
+      {consentScreenOpen && (
+        <ConsentScreen key={consent.uid} theme={activeTheme} lang={consentLang} onLang={setConsentLang}
+                       outdated={consentStates.C1 === "outdated"} showC2={hasWearable}
+                       busy={consentBusy} error={consentError}
+                       onAccept={acceptConsents}
+                       onDecline={() => signOutHere(CONSENT_UI[consentLang].declined)} />
+      )}
+      {c2Ask && authUser && !consentScreenOpen && (
+        <C2Prompt key={c2Ask} theme={activeTheme} vendor={c2Ask} lang={consentLang} onLang={setConsentLang}
+                  busy={consentBusy} error={consentError}
+                  onBack={() => { setC2Ask(null); setConsentError(""); }}
+                  onGive={() => giveC2ThenConnect(c2Ask)} />
+      )}
 
       <div className="px-4 pt-6 pb-4 max-w-md mx-auto">
         <div className="flex items-start justify-between">
@@ -1434,7 +1908,9 @@ function AppInner({ setThemeId }) {
                     Signed in as {authUser.email}
                   </p>
                   <p style={{ color: TEXT_MUTED }} className="text-[11px] mb-2">
-                    {syncState.status === "syncing"
+                    {!c1Current
+                      ? "Saved on this device. Nothing is uploaded until your consent is confirmed."
+                      : syncState.status === "syncing"
                       ? "Saving to your account…"
                       : syncState.pendingCount > 0
                       ? `${syncState.pendingCount} change${syncState.pendingCount === 1 ? "" : "s"} waiting for a connection`
@@ -1445,13 +1921,9 @@ function AppInner({ setThemeId }) {
                       : "Connected"}
                   </p>
                   <div className="flex gap-1.5">
-                    <button onClick={() => flushNow()} style={{ borderColor: BORDER }}
+                    <button onClick={() => (c1Current ? flushNow() : checkConsents(authUser.id))} style={{ borderColor: BORDER }}
                             className="flex-1 text-xs font-semibold py-1.5 rounded-lg border">Sync now</button>
-                    <button onClick={async () => {
-                              await signOut();
-                              syncedUserRef.current = null;
-                              setAuthMsg("Signed out. Your log is still here on this device.");
-                            }}
+                    <button onClick={() => signOutHere("Signed out. Your log is still here on this device.")}
                             style={{ borderColor: BORDER }}
                             className="flex-1 text-xs font-semibold py-1.5 rounded-lg border">Sign out</button>
                   </div>
@@ -1517,6 +1989,10 @@ function AppInner({ setThemeId }) {
                           <div className="flex gap-1.5 shrink-0">
                             {linked && (
                               <button onClick={async () => {
+                                        if (!wearAllowed) {
+                                          setWearMsg("Fetching needs your wearable consent: tap Reconnect.");
+                                          return;
+                                        }
                                         setWearBusy(vendor);
                                         setWearMsg("Fetching…");
                                         const r = await syncVendor(vendor, 30);
@@ -1531,13 +2007,10 @@ function AppInner({ setThemeId }) {
                                 Fetch
                               </button>
                             )}
-                            <button onClick={async () => {
-                                      setWearBusy(vendor);
-                                      setWearMsg("Opening…");
-                                      const r = await connectUrl(vendor);
-                                      setWearBusy(null);
-                                      if (r.ok && r.url) window.location.href = r.url;
-                                      else setWearMsg(r.error || "Could not start.");
+                            <button onClick={() => {
+                                      // Step 10 Phase 3: no connect without a current C2.
+                                      if (consentLoaded && consentStates.C2 === "current") startConnect(vendor);
+                                      else { setConsentError(""); setC2Ask(vendor); }
                                     }}
                                     disabled={wearBusy === vendor}
                                     style={{ background: linked ? "transparent" : ACCENT,
@@ -1554,6 +2027,61 @@ function AppInner({ setThemeId }) {
                     {wearMsg && (
                       <p style={{ color: TEXT_MUTED }} className="text-[11px] mt-1">{wearMsg}</p>
                     )}
+                  </div>
+
+                  {/* Step 10 Phase 3. The privacy notice names this section by
+                      its English title in both languages: keep the two in step. */}
+                  <div style={{ borderColor: BORDER }} className="border-t mt-3 pt-3" data-privacy-consents="">
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="text-xs font-semibold">Privacy and consents</p>
+                      <ConsentLangSwitch theme={activeTheme} lang={consentLang} onLang={setConsentLang} />
+                    </div>
+                    {!consentLoaded ? (
+                      <p style={{ color: TEXT_MUTED }} className="text-[11px] mt-1">
+                        {consent.status === "unknown" ? CONSENT_UI[consentLang].unknown : "…"}
+                      </p>
+                    ) : (
+                      ["C1", "C2"].map((code) => {
+                        const t = CONSENT_UI[consentLang];
+                        const st = consentStates[code];
+                        const d = consentStates.detail[code];
+                        const line = st === "current" ? t.given(fmtConsentDate(d.given_at))
+                          : st === "outdated" ? t.outdated(fmtConsentDate(d.given_at), d.text_version)
+                          : d.end_reason === "withdrawn" ? t.withdrawn(fmtConsentDate(d.ended_at))
+                          : t.none;
+                        const asking = withdrawAsk === code;
+                        return (
+                          <div key={code} className="mt-2" data-consent-row={code}>
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-medium">{CONSENT_TEXTS[code][`title_${consentLang}`]}</p>
+                                <p style={{ color: TEXT_MUTED }} className="text-[11px]">{line}</p>
+                              </div>
+                              {st !== "none" && !asking && (
+                                <button type="button" onClick={() => { setConsentError(""); setWithdrawAsk(code); }}
+                                        disabled={consentBusy} style={{ borderColor: BORDER }}
+                                        className="shrink-0 text-[11px] font-semibold px-2.5 py-1 rounded-lg border">
+                                  {t.withdraw}
+                                </button>
+                              )}
+                            </div>
+                            {asking && (
+                              <ConsentConfirm theme={activeTheme} text={code === "C1" ? t.withdrawC1 : t.withdrawC2}
+                                              backLabel={t.back}
+                                              goLabel={code === "C1" ? t.withdrawC1Go : t.withdrawC2Go}
+                                              busy={consentBusy}
+                                              onBack={() => { setWithdrawAsk(null); setConsentError(""); }}
+                                              onGo={() => confirmWithdraw(code)} />
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                    {consentError && !consentScreenOpen && !c2Ask && (
+                      <p role="alert" style={{ color: ACCENT }} className="text-[11px] mt-2">{consentError}</p>
+                    )}
+                    <a href={NOTICE_URL} target="_blank" rel="noopener noreferrer" style={{ color: ACCENT }}
+                       className="inline-block text-[11px] underline mt-2">{CONSENT_UI[consentLang].notice}</a>
                   </div>
                 </>
               ) : (

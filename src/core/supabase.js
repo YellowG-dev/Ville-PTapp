@@ -10,6 +10,7 @@
 
 import { createClient } from "@supabase/supabase-js";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, STORAGE_PREFIX } from "../config.jsx";
+import { CONSENT_VERSION } from "./consent.js";
 
 let client = null;
 
@@ -197,5 +198,72 @@ export async function setCoachSharing(enabled) {
     return { ok: true };
   } catch (e) {
     return { ok: false, error: "Could not reach the server." };
+  }
+}
+
+/* -------------------------------- Consents -------------------------------- */
+//
+// Step 10 Phase 3. The texts and consentState() are in consent.js (shared with
+// the Coach); these three are the client's calls to the database. All resolve
+// to { ok, data, error } and never throw.
+//
+// Clients cannot write public.consents directly — no insert/update/delete
+// policy exists. give_consent and withdraw_consent are SECURITY DEFINER and act
+// only on auth.uid(), and withdraw_consent does the deletions itself.
+//
+// fetchConsents names the person, always. The select policy is "own rows, or
+// rows of a client linked to you", and the coach signs in to his own client app
+// like anyone else — an unfiltered read would hand him his clients' consents as
+// if they were his own. Same trap as loadWearables and getCoachSharing.
+
+/** This account's consent rows, ended ones included. */
+export async function fetchConsents() {
+  const c = getClient();
+  if (!c) return { ok: false, data: null, error: "Not connected to an account." };
+  try {
+    const u = await currentUser();
+    if (!u) return { ok: false, data: null, error: "Not signed in." };
+    const { data, error } = await c
+      .from("consents")
+      .select("id, user_id, code, text_version, language, given_at, ended_at, end_reason")
+      .eq("user_id", u.id);
+    if (error || !Array.isArray(data)) return { ok: false, data: null, error: (error && error.message) || "No answer." };
+    return { ok: true, data, error: null };
+  } catch (e) {
+    return { ok: false, data: null, error: "Could not reach the server." };
+  }
+}
+
+/** Record consent C1 or C2 on the current text. data = the consents row. */
+export async function giveConsent(code, language) {
+  const c = getClient();
+  if (!c) return { ok: false, data: null, error: "Not connected to an account." };
+  try {
+    const { data, error } = await c.rpc("give_consent", {
+      p_code: code,
+      p_version: CONSENT_VERSION,
+      p_language: language === "fi" ? "fi" : "en",
+    });
+    if (error) return { ok: false, data: null, error: error.message };
+    return { ok: true, data: data || null, error: null };
+  } catch (e) {
+    return { ok: false, data: null, error: "Could not reach the server." };
+  }
+}
+
+/**
+ * Withdraw C1 or C2. The database does the consequences: C2 deletes the
+ * wearable tokens, connections and history; C1 also withdraws C2, turns coach
+ * sharing off and sets the coaching end date. data = its jsonb summary.
+ */
+export async function withdrawConsent(code) {
+  const c = getClient();
+  if (!c) return { ok: false, data: null, error: "Not connected to an account." };
+  try {
+    const { data, error } = await c.rpc("withdraw_consent", { p_code: code });
+    if (error) return { ok: false, data: null, error: error.message };
+    return { ok: true, data: data || null, error: null };
+  } catch (e) {
+    return { ok: false, data: null, error: "Could not reach the server." };
   }
 }

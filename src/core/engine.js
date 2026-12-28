@@ -220,6 +220,20 @@ export function withBpm(presc, pctMin, pctMax, hrMax) {
   return presc + " (" + lo + "\u2013" + hi + " bpm)";
 }
 
+/**
+ * The same for a programme whose zones come from the client's watch:
+ * `zones: ["Z3", "Z4"]` on the exercise becomes "(140–156 bpm)", from the bottom
+ * of the first to the top of the last. An exercise without `zones` keeps its
+ * percentages. Zones not known yet: no bpm, never a guess.
+ */
+function prescWithBpm(presc, e, opt) {
+  if (!opt.fromWatch || !Array.isArray(e.zones) || !e.zones.length) return withBpm(presc, e.pctMin, e.pctMax, opt.hrMax);
+  const w = opt.watchZones || {};
+  const lo = w[e.zones[0]] && w[e.zones[0]].lo;
+  const hi = w[e.zones[e.zones.length - 1]] && w[e.zones[e.zones.length - 1]].hi;
+  return lo && hi ? presc + " (" + lo + "\u2013" + hi + " bpm)" : presc;
+}
+
 /* ------------------------------- Sections -------------------------------- */
 
 function mapTask(e, opt) {
@@ -228,7 +242,7 @@ function mapTask(e, opt) {
   return {
     id: e.id,
     name: e.name,
-    presc: withBpm(presc, e.pctMin, e.pctMax, opt.hrMax),
+    presc: prescWithBpm(presc, e, opt),
     detail: e.detail || null,
     video: e.video || null,
     pattern: e.pattern || null,
@@ -308,7 +322,10 @@ export function buildSections(date, opts, programOrFn) {
   // An explicit weekly toggle beats whatever the caller passed in.
   const isGentler = info.deload != null ? info.deload : gentler;
   const sections = [];
-  const opt = { gentler: isGentler, hrMax: hrMax };
+  const opt = {
+    gentler: isGentler, hrMax: hrMax,
+    fromWatch: program.hrZonesSource === "garmin", watchZones: o.watchZones || null,
+  };
 
   if (info.skip) {
     // Extras are no longer cleared by a skip, so only scheduled slots count.

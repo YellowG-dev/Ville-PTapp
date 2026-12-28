@@ -285,6 +285,37 @@ export async function loadGarminStatus(userId) {
   }
 }
 
+/**
+ * Everything Progress and the zones need from Garmin, or null when the read
+ * failed, so the caller keeps what it had. A person without Garmin gets
+ * `{ on: false }` after one small query and the other four never run.
+ */
+export async function loadGarminData(userId, now = new Date()) {
+  const c = getClient();
+  if (!c || !isConfigured() || !userId) return null;
+  const since = new Date(now);
+  since.setDate(since.getDate() - 90);
+  const sinceKey = since.toISOString().slice(0, 10);
+  try {
+    const own = (table, cols) => c.from(table).select(cols).eq("user_id", userId);
+    const state = await own("garmin_sync_state", "sync_from");
+    if (state.error) return null;
+    if (!(state.data || []).length) return { on: false, vo2: [], days: [], zones: [], workouts: [] };
+    const res = await Promise.all([
+      own("garmin_vo2max", "day, value").order("day"),
+      own("garmin_days", "day, battery_high, battery_low").gte("day", sinceKey).order("day"),
+      own("garmin_zones", "from_day, z1, z2, z3, z4, z5, max_hr").order("from_day"),
+      own("garmin_workouts", "day, sport, zone1_seconds, zone2_seconds, zone3_seconds, zone4_seconds, zone5_seconds")
+        .gte("day", sinceKey).order("day"),
+    ]);
+    if (res.some((r) => r.error)) return null;
+    const [vo2, days, zones, workouts] = res.map((r) => r.data || []);
+    return { on: true, vo2, days, zones, workouts };
+  } catch (e) {
+    return null;
+  }
+}
+
 // The longest normal gap between two runs is 15 hours (17:00 to 08:00). Past
 // this, two runs have been missed: also the only sign of a run that never
 // reached the function, because then no error is written.
@@ -304,8 +335,9 @@ export function garminLabel(state, allowed = true, now = Date.now()) {
   if (/^garmin token failed \((401|403)\)/.test(err)) {
     return { text: `key no longer accepted: create a new one in Garmin and save it in Supabase.${last}`, warn: true };
   }
-  // "run file: …" means the sessions did arrive and one file is tried again.
-  if (err && !err.startsWith("run file")) return { text: `last sync failed.${last}`, warn: true };
+  // "run file: …" and "extras: …" mean the sessions did arrive; the run file, or
+  // Body Battery and the zones, are tried again at the next sync.
+  if (err && !/^(run file|extras):/.test(err)) return { text: `last sync failed.${last}`, warn: true };
   if (!when) return { text: "waiting for the first sync", warn: false };
   if (now - at > GARMIN_STALE_HOURS * 3600000) return { text: `no sync since ${when}`, warn: true };
   return { text: `synced ${when}`, warn: false };

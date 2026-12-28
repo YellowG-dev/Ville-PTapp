@@ -237,13 +237,39 @@ export function matchDay(date, info, workouts, program, overrides) {
 
 /* --------------------------------- zones ------------------------------------ */
 
-/** `{ lo, hi }` bpm for a zone id, or null (no max HR, no zone table, unknown id). */
-export function zoneBpm(zoneId, hrMax, program) {
+/** True when the programme takes its zones from the client's watch (28 Dec 2026). */
+export function usesWatchZones(program) {
+  return Boolean(program) && program.hrZonesSource === "garmin";
+}
+
+/**
+ * `{ lo, hi }` bpm for a zone id, or null (no max HR, no zone table, unknown id).
+ *
+ * A programme with `hrZonesSource: "garmin"` uses `watchZones` (garmin.js
+ * zonesOn) and nothing else. Until they are known the answer is null: the
+ * percentages in `hrZones` would give another number under the same zone name.
+ */
+export function zoneBpm(zoneId, hrMax, program, watchZones = null) {
+  if (usesWatchZones(program)) return (watchZones && watchZones[zoneId]) || null;
   if (!hrMax || !zoneId) return null;
   const zones = Array.isArray(program && program.hrZones) ? program.hrZones : [];
   const z = zones.find((zz) => zz.id === zoneId);
   if (!z) return null;
   return { lo: Math.round((hrMax * z.pctMin) / 100), hi: Math.round((hrMax * z.pctMax) / 100) };
+}
+
+/** The zone an average heart rate falls in, as its `hrZones` entry, or null. */
+export function zoneForHr(bpm, hrMax, program, watchZones = null) {
+  const zones = Array.isArray(program && program.hrZones) ? program.hrZones : [];
+  if (typeof bpm !== "number") return null;
+  if (usesWatchZones(program)) {
+    // The highest zone whose floor is reached; above the max HR is still Zone 5.
+    const hit = Object.entries(watchZones || {}).filter(([, z]) => Math.round(bpm) >= z.lo).sort((a, b) => b[1].lo - a[1].lo)[0];
+    return (hit && zones.find((z) => z.id === hit[0])) || null;
+  }
+  if (!hrMax) return null;
+  const pct = (bpm / hrMax) * 100;
+  return zones.find((z) => pct >= z.pctMin && (pct < z.pctMax || (z.pctMax === 100 && pct <= 100))) || null;
 }
 
 /* ---------------------------------- pace ------------------------------------- */

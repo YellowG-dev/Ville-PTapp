@@ -67,6 +67,7 @@ node test-wearable-scope.mjs         # MUST end "0 failed" — wearable rows bel
 node test-notes.mjs                  # MUST end "0 failed" — typed notes survive a reload
 node test-block-sports.mjs           # MUST end "0 failed" — a planned session names the watch sports that fill it
 node test-two-devices.mjs            # MUST end "0 failed" — one session from two devices is offered and counted once
+node test-garmin-status.mjs          # MUST end "0 failed" — the Garmin sync line in Settings
 node test-swap-last.mjs              # MUST end "0 failed" — a swap shows the last log of the same movement
 node test-steps-autotick.mjs         # MUST end "0 failed" — the walk task ticks from Oura steps
 node test-consent.mjs                # MUST end "0 failed" — nothing reaches the cloud without consent C1

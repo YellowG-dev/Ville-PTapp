@@ -51,7 +51,7 @@ import {
   plannedChanged, extrasSubtitle, resultWritesFromWorkout,
 } from "./core/cardio.js";
 import {
-  loadWearables, connectUrl, syncVendor, buildRecovery, connectionLabel, fmtSleep, fmtNum,
+  loadWearables, connectUrl, syncVendor, buildRecovery, connectionLabel, loadGarminStatus, garminLabel, fmtSleep, fmtNum,
 } from "./core/wearables.js";
 
 /* --------------------------------- Config -------------------------------- */
@@ -813,6 +813,17 @@ function AppInner({ setThemeId }) {
     () => buildRecovery(wearables.days, wearables.workouts, authUser?.id || null),
     [wearables.days, wearables.workouts, authUser]
   );
+  // Garmin's own sync line, read each time Settings opens. Null for everyone
+  // but the one person whose data the server fetches from Garmin.
+  const [garminState, setGarminState] = useState(null);
+  useEffect(() => {
+    if (!authUser) { setGarminState(null); return undefined; }
+    if (!settingsOpen) return undefined;
+    let dead = false;
+    loadGarminStatus(authUser.id).then((g) => { if (!dead) setGarminState(g); });
+    return () => { dead = true; };
+  }, [authUser, settingsOpen]);
+  const garminLine = garminLabel(garminState, wearAllowed);
   const connByVendor = useMemo(() => {
     const out = {};
     (wearables.connections || []).forEach((c) => (out[c.vendor] = c));
@@ -2024,6 +2035,17 @@ function AppInner({ setThemeId }) {
                         </div>
                       );
                     })}
+                    {garminLine && (
+                      <div className="mb-1.5" data-garmin-status="">
+                        <p className="text-[11px] font-medium">Garmin</p>
+                        <p style={{ color: garminLine.warn ? ACCENT : TEXT_MUTED }} className="text-[11px]">
+                          {garminLine.warn ? "⚠ " : ""}{garminLine.text}
+                        </p>
+                        <p style={{ color: TEXT_MUTED }} className="text-[11px]">
+                          Fetched by the server twice a day. Nothing to connect here.
+                        </p>
+                      </div>
+                    )}
                     {wearMsg && (
                       <p style={{ color: TEXT_MUTED }} className="text-[11px] mt-1">{wearMsg}</p>
                     )}

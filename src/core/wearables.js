@@ -21,7 +21,7 @@
 
 import { getClient, isConfigured } from "./supabase.js";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "../config.jsx";
-import { isRealSession } from "./cardio.js";
+import { dedupe, isRealSession } from "./cardio.js";
 
 const WINDOW_DAYS = 120;
 
@@ -232,7 +232,8 @@ export function buildRecovery(days, workouts, subjectId = null, now = new Date()
   const cutoff = new Date(now);
   cutoff.setDate(cutoff.getDate() - 30);
   const cutoffKey = cutoff.toISOString().slice(0, 10);
-  const recent = (workouts || []).filter(isRealSession).filter((w) => w.day >= cutoffKey);
+  // One session recorded by two devices is one session: merge before counting.
+  const recent = dedupe((workouts || []).filter(isRealSession).filter((w) => w.day >= cutoffKey));
 
   return {
     latest,

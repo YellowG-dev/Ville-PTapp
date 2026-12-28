@@ -22,7 +22,8 @@ import { blocksFor, STANDARD_SLOTS, NON_CARDIO_SLOTS } from "./program-schema.js
 // detected it and the client accepted it ("confirmed") AND it is a real sport.
 // Set by John on 29 Sep 2026: these sports never count, and a confirmed walk
 // counts only from 30 minutes. Autodetected rows the client has not accepted
-// never count. Polar rows have no source field and are all real sessions.
+// never count. Polar and Garmin rows have no source field and are all real
+// sessions: the person started them on the watch.
 export const OURA_EXCLUDED_SPORTS = ["houseWork", "yardwork", "stretching", "other"];
 export const OURA_WALK_MIN_MINUTES = 30;
 
@@ -90,8 +91,9 @@ export function recordedWorkouts(workouts) {
 // The same session synced from two vendors is one session, not two. Polar is
 // kept over Oura — decided 28 Sep 2026 — the opposite of the sleep-data
 // preference in wearables.js, which is a different question (whose reading of
-// the SAME night is more trustworthy) answered the other way.
-const WORKOUT_VENDOR_PREFERENCE = ["polar", "oura"];
+// the SAME night is more trustworthy) answered the other way. Garmin is a watch
+// like Polar and also beats Oura (decided 28 Dec 2026).
+const WORKOUT_VENDOR_PREFERENCE = ["polar", "garmin", "oura"];
 
 function workoutVendorRank(vendor) {
   const i = WORKOUT_VENDOR_PREFERENCE.indexOf(vendor);
@@ -129,6 +131,17 @@ export function dedupe(workouts) {
     else if (workoutVendorRank(w.vendor) < workoutVendorRank(kept[mergedInto].vendor)) kept[mergedInto] = w;
   }
   return kept;
+}
+
+/**
+ * Is `b` another recording of session `a`? True when they share at least half
+ * of the shorter one. Stricter than overlaps(): two sessions done back to back
+ * can touch by a minute, and answering one must not hide the other.
+ */
+function sameSession(a, b) {
+  const shorter = Math.min(a.end - a.start, b.end - b.start);
+  if (!(shorter > 0)) return overlaps(a, b);
+  return Math.min(a.end, b.end) - Math.max(a.start, b.start) >= shorter / 2;
 }
 
 /* -------------------------------- matching ---------------------------------- */
@@ -181,12 +194,26 @@ export function matchDay(date, info, workouts, program, overrides) {
     return hit || null;
   };
 
+  // A session the client has answered stays answered when a second vendor's copy
+  // of it arrives later (28 Dec 2026). Oura syncs when the app opens, Garmin twice
+  // a day, so the copy usually comes after the tap — and, ranking higher, it would
+  // win the merge and be offered again under its own key.
+  const answered = (workouts || [])
+    .filter((w) => w && w.day === dayKey)
+    .filter((w) => dismissed.has(`${w.vendor}:${w.vendor_session_id}`) || confirmed.has(`${w.vendor}:${w.vendor_session_id}`))
+    .map(windowOf)
+    .filter(Boolean);
+  const isAnswered = (w) => {
+    const win = windowOf(w);
+    return Boolean(win) && answered.some((a) => sameSession(a, win));
+  };
+
   const planned = {};
   const extras = [];
   const nonCardio = [];
   for (const w of dedupe(recordedWorkouts(workouts)).filter((w) => w.day === dayKey)) {
     const key = `${w.vendor}:${w.vendor_session_id}`;
-    if (dismissed.has(key) || confirmed.has(key)) continue;
+    if (dismissed.has(key) || confirmed.has(key) || isAnswered(w)) continue;
     const ncSlot = nonCardioSlotFor(w.sport);
     if (ncSlot) { nonCardio.push({ workout: w, slot: ncSlot }); continue; }
     const listed = slotByBlock(w.sport);

@@ -38,6 +38,7 @@ await ok("any other failure warns, without showing the raw error", () => {
   assert.equal(l.warn, true); assert.doesNotMatch(l.text, /500|metrics/);
 });
 await ok("one unread run file is not a failed sync", () => assert.equal(label(ago(1), "run file: garmin download-service failed (429)").warn, false));
+await ok("nor is a fault in Body Battery or the zones", () => assert.equal(label(ago(1), "extras: garmin usersummary-service failed (500)").warn, false));
 await ok("silence for more than a day warns, even with no error stored", () => {
   assert.equal(label(ago(25)).warn, false);
   const l = label(ago(27)); assert.equal(l.warn, true); assert.match(l.text, /^no sync since/);

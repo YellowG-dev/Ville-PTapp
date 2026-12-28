@@ -110,7 +110,7 @@ export const OPTIONAL_KEYS = [
   "schemaVersion", "testing", "mobility", "nutritionTargets", "programView",
   "deloadAnchor", "deloadWave", "gentlerNote", "restLabel", "restSubtitle",
   "showDeloadToggle", "usesHeartRate", "startDate",
-  "hrZones", "cardioTypes",
+  "hrZones", "hrZonesSource", "cardioTypes",
 ];
 
 /* -------------------------------- validate -------------------------------- */
@@ -171,6 +171,14 @@ export function validate(def) {
       const dup = hrZoneIds.filter((v, i) => hrZoneIds.indexOf(v) !== i);
       if (dup.length) E(`hrZones has duplicate ids: ${[...new Set(dup)].join(", ")}`);
     }
+  }
+
+  // --- hrZonesSource: "garmin" = the bpm limits come from the client's watch and
+  //     follow it (28 Dec 2026). hrZones then supplies only the ids and labels,
+  //     so it must hold exactly the five zones Garmin has.
+  if (def.hrZonesSource !== undefined) {
+    if (def.hrZonesSource !== "garmin") E(`hrZonesSource must be "garmin" when present (got ${JSON.stringify(def.hrZonesSource)})`);
+    else if ([...hrZoneIds].sort().join() !== "Z1,Z2,Z3,Z4,Z5") E(`hrZonesSource "garmin" needs hrZones with the ids Z1 to Z5 (got ${hrZoneIds.join(", ") || "none"})`);
   }
 
   // --- cardioTypes: the coach's list for extra cardio. `slot` means "a
@@ -247,6 +255,9 @@ export function validate(def) {
             else {
               if (!isStr(ex.id)) E(`blocks.${g}.${key}.exercises[${i}] has no id`);
               if (ex.auto !== undefined) E(`blocks.${g}.${key}.exercises[${i}] carries auto — auto is only for daily tasks`);
+              if (ex.zones !== undefined && !(Array.isArray(ex.zones) && ex.zones.length && ex.zones.every((z) => hrZoneIds.includes(z)))) {
+                E(`blocks.${g}.${key}.exercises[${i}].zones must list ids from hrZones`);
+              }
             }
           });
         }

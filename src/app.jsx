@@ -5,7 +5,7 @@ import {
   ChevronRight, Settings2, Flame, CalendarDays, Repeat, X, Heart, Ban,
 } from "lucide-react";
 import {
-  LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer, ReferenceLine,
+  LineChart, Line, ComposedChart, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer, ReferenceLine,
 } from "recharts";
 
 import {
@@ -47,12 +47,13 @@ import {
 } from "./core/sync.js";
 import { CONSENT_TEXTS, NOTICE_URL, consentState } from "./core/consent.js";
 import {
-  matchDay, activityFromWorkout, zoneBpm, weeklyCardioMinutes, isCardioActivity,
+  matchDay, activityFromWorkout, zoneBpm, zoneForHr, usesWatchZones, weeklyCardioMinutes, isCardioActivity,
   plannedChanged, extrasSubtitle, resultWritesFromWorkout,
 } from "./core/cardio.js";
 import {
-  loadWearables, connectUrl, syncVendor, buildRecovery, connectionLabel, loadGarminStatus, garminLabel, fmtSleep, fmtNum,
+  loadWearables, connectUrl, syncVendor, buildRecovery, connectionLabel, loadGarminStatus, garminLabel, loadGarminData, fmtSleep, fmtNum,
 } from "./core/wearables.js";
+import { zonesOn, vo2Points, batterySeries, weeklyZoneMinutes } from "./core/garmin.js";
 
 /* --------------------------------- Config -------------------------------- */
 
@@ -172,40 +173,36 @@ function fmtMin(m) {
 }
 const fmtKm = (k) => `${Math.round(k * 100) / 100} km`;
 
-/** Zone label, with its bpm range when max HR is known. null if the id is unknown. */
-function zoneText(zoneId, hrMax, program) {
+/** Zone label, with its bpm range when max HR (or the watch's own zones) is known. null if the id is unknown. */
+function zoneText(zoneId, hrMax, program, watchZones) {
   const z = (Array.isArray(program.hrZones) ? program.hrZones : []).find((zz) => zz.id === zoneId);
   if (!z) return null;
-  const b = zoneBpm(zoneId, hrMax, program);
+  const b = zoneBpm(zoneId, hrMax, program, watchZones);
   return b ? `${z.label} (${b.lo}\u2013${b.hi} bpm)` : z.label;
 }
 
 /** The planned target on a block, as short strings. Absent fields are skipped. */
-function cardioTargetParts(c, hrMax, program) {
+function cardioTargetParts(c, hrMax, program, watchZones) {
   const out = [];
   if (c.durationMin) out.push(fmtMin(c.durationMin));
   if (c.distanceKm) out.push(fmtKm(c.distanceKm));
-  const avg = c.zoneAvg && zoneText(c.zoneAvg, hrMax, program);
+  const avg = c.zoneAvg && zoneText(c.zoneAvg, hrMax, program, watchZones);
   if (avg) out.push(`avg ${avg}`);
-  const mx = c.zoneMax && zoneText(c.zoneMax, hrMax, program);
+  const mx = c.zoneMax && zoneText(c.zoneMax, hrMax, program, watchZones);
   if (mx) out.push(`max ${mx}`);
   if (c.pace) out.push(`${c.pace} /km`);
   return out;
 }
 
-/** What a logged extra shows. The zone comes from avg HR and needs a max HR; never guessed. */
-function extraDetail(a, hrMax, program) {
+/** What a logged extra shows. The zone comes from avg HR and needs a max HR or the watch's zones; never guessed. */
+function extraDetail(a, hrMax, program, watchZones) {
   const out = [];
   if (typeof a.durationMin === "number") out.push(fmtMin(a.durationMin));
   if (typeof a.distanceKm === "number") out.push(fmtKm(a.distanceKm));
   if (typeof a.hrAvg === "number") out.push(`avg ${Math.round(a.hrAvg)} bpm`);
   if (typeof a.hrMax === "number") out.push(`max ${Math.round(a.hrMax)} bpm`);
-  if (typeof a.hrAvg === "number" && hrMax) {
-    const pct = (a.hrAvg / hrMax) * 100;
-    const zones = Array.isArray(program.hrZones) ? program.hrZones : [];
-    const z = zones.find((zz) => pct >= zz.pctMin && (pct < zz.pctMax || (zz.pctMax === 100 && pct <= 100)));
-    if (z) out.push(z.label);
-  }
+  const z = zoneForHr(a.hrAvg, hrMax, program, watchZones);
+  if (z) out.push(z.label);
   if (!isCardioActivity(a)) out.push("not cardio");
   return out.join(" \u00b7 ");
 }
@@ -824,6 +821,36 @@ function AppInner({ setThemeId }) {
     return () => { dead = true; };
   }, [authUser, settingsOpen]);
   const garminLine = garminLabel(garminState, wearAllowed);
+  // What Garmin measured, for Progress and for the zones on a cardio day. `on` is
+  // true only for the person whose data the server fetches. The zones are kept on
+  // the device too: a session in a basement still needs its heart rate limits.
+  // Runs again when the consent changes, so a withdrawal empties both.
+  const [garmin, setGarmin] = useState(NO_GARMIN);
+  useEffect(() => {
+    setGarmin(NO_GARMIN);
+    if (!authUser) return undefined;
+    let dead = false;
+    let last = 0;
+    const uid = authUser.id;
+    const load = async () => {
+      last = Date.now();
+      const g = await loadGarminData(uid);
+      if (dead || !g) return; // no connection: keep what is shown
+      setGarmin(g);
+      store.saveJSON("garminZones", { uid, zones: g.zones });
+    };
+    (async () => {
+      const kept = await store.loadJSON("garminZones", null);
+      if (!dead && kept && kept.uid === uid && Array.isArray(kept.zones)) setGarmin((g) => (g.on ? g : { ...g, zones: kept.zones }));
+      if (!dead) await load();
+    })();
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - last > 10 * 60 * 1000) load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { dead = true; document.removeEventListener("visibilitychange", onVisible); };
+  }, [authUser, wearAllowed]);
+  const watchZonesFor = useCallback((d) => zonesOn(garmin.zones, dateKey(d)), [garmin.zones]);
   const connByVendor = useMemo(() => {
     const out = {};
     (wearables.connections || []).forEach((c) => (out[c.vendor] = c));
@@ -1397,10 +1424,10 @@ function AppInner({ setThemeId }) {
   const sections = useMemo(
     () => buildSections(
       viewedDate,
-      { weekType: "auto", gentler, overrides, hrMax: settings.hrMax, record: rec },
+      { weekType: "auto", gentler, overrides, hrMax: settings.hrMax, watchZones: watchZonesFor(viewedDate), record: rec },
       programForDate
     ),
-    [viewedDate, gentler, overrides, settings.hrMax, rec]
+    [viewedDate, gentler, overrides, settings.hrMax, watchZonesFor, rec]
   );
   const info = useMemo(
     () => resolveSchedule(viewedDate, "auto", overrides, programForDate),
@@ -1505,6 +1532,19 @@ function AppInner({ setThemeId }) {
    *           the meaningful figure (alcohol), not the daily average
    *   rates   yes/no habits -> rolling hit-rate as a percentage
    */
+  // Garmin's three charts. All empty without Garmin rows, and then not shown.
+  const garminCharts = useMemo(() => {
+    const cfg = (PROGRAM.tracking?.numbers || []).find((n) => n && n.garmin === "vo2max") || null;
+    return {
+      vo2Id: cfg?.id || null,
+      vo2Targets: Array.isArray(cfg?.targets) ? cfg.targets : [],
+      vo2: vo2Points(garmin.vo2, log, cfg?.id),
+      battery: batterySeries(garmin.days, recovery?.series, todayKey),
+      zoneWeeks: weeklyZoneMinutes(garmin.workouts, todayKey),
+      zones: zonesOn(garmin.zones, todayKey),
+    };
+  }, [garmin, log, recovery, todayKey]);
+
   const trackedCharts = useMemo(() => {
     const t = PROGRAM.tracking || {};
     const out = [];
@@ -1525,6 +1565,8 @@ function AppInner({ setThemeId }) {
 
     for (const cfg of t.numbers || []) {
       if (cfg.chart === false) continue;
+      // Garmin measures this one and has its own card (below).
+      if (cfg.id === garminCharts.vo2Id && garminCharts.vo2.length) continue;
       if (cfg.rollingTotal) {
         const data = recent(computeRollingTotal(trendRows, cfg.id, { windowDays: cfg.rollingTotal }));
         if (data.some((d) => d.value > 0)) {
@@ -1562,7 +1604,7 @@ function AppInner({ setThemeId }) {
     }
 
     return out;
-  }, [trendRows]);
+  }, [trendRows, garminCharts]);
 
   const lastLoads = useMemo(() => {
     const out = {};
@@ -1895,6 +1937,7 @@ function AppInner({ setThemeId }) {
                 <p className="text-xs font-semibold mb-1">Max heart rate</p>
                 <p style={{ color: TEXT_MUTED }} className="text-[11px] mb-2">
                   Turns the percentage zones on cardio days into actual numbers, e.g. "90–95% HRmax (158–166 bpm)".
+                  {usesWatchZones(PROGRAM) && " Zones 1–5 follow Garmin by themselves and do not use this number."}
                 </p>
                 <div className="flex items-center gap-1.5">
                   <input type="text" inputMode="numeric" value={hrMaxDraft} placeholder="e.g. 175"
@@ -2449,7 +2492,7 @@ function AppInner({ setThemeId }) {
                     const blk = blocksFor(viewedProgram, section.key)[info.slots[section.key]];
                     const cardio = blk && blk.cardio;
                     if (!cardio) return null;
-                    const parts = cardioTargetParts(cardio, settings.hrMax, viewedProgram);
+                    const parts = cardioTargetParts(cardio, settings.hrMax, viewedProgram, watchZonesFor(viewedDate));
                     if (!parts.length && !cardio.note) return null;
                     return (
                       <div className="mt-1.5">
@@ -2676,7 +2719,7 @@ function AppInner({ setThemeId }) {
 
                       const checked = task.viaTaskId ? isTaskDone(task, rec) : Boolean(rec?.done?.[task.id]);
                       const actEntry = section.key === "activity" ? info.activities.find((a) => "act-" + a.id === task.id) : null;
-                      const basePresc = (actEntry && extraDetail(actEntry, settings.hrMax, viewedProgram)) || task.presc;
+                      const basePresc = (actEntry && extraDetail(actEntry, settings.hrMax, viewedProgram, watchZonesFor(viewedDate))) || task.presc;
                       // A steps task shows the day's count beside its target. No
                       // Oura connection: the presc alone, as before.
                       const autoSteps = task.auto && task.auto.source === "steps" && hasOura
@@ -2970,7 +3013,7 @@ function AppInner({ setThemeId }) {
           {...{ calYear, calMonth, setCalYear, setCalMonth, calSelected, setCalSelected, overrides,
                 todayKey, today, moveSource, setMoveSource, swapBlock, setBlock, resetBlock,
                 editingBlock, setEditingBlock, addActivity, removeActivity, log, workouts: wearables.workouts,
-                hrMax: settings.hrMax, confirmPlannedWorkout, confirmExtraWorkout, dismissWorkout, recordSession,
+                hrMax: settings.hrMax, watchZonesFor, confirmPlannedWorkout, confirmExtraWorkout, dismissWorkout, recordSession,
                 setSkip, setWeekDeload, programForDate }}
         />
       )}
@@ -3042,6 +3085,10 @@ function AppInner({ setThemeId }) {
                   </p>
                 </div>
               )}
+
+              {garminCharts.battery.length > 0 && <BatteryCard data={garminCharts.battery} />}
+              {garminCharts.vo2.length > 0 && <Vo2Card data={garminCharts.vo2} targets={garminCharts.vo2Targets} />}
+              {garminCharts.zoneWeeks.length > 0 && <ZoneMinutesCard data={garminCharts.zoneWeeks} zones={garminCharts.zones} />}
 
               {trackedCharts.map((c) => (
                 <ChartCard key={c.id} {...c} />
@@ -3174,6 +3221,117 @@ function ChartCard({ title, note, data, color, domain, unit, kind, totalWindow, 
         <p style={{ color: TEXT_MUTED }} className="text-[11px] mt-1">Dashed line: {referenceLabel}</p>
       )}
     </div>
+  );
+}
+
+/* ----------------------------- Garmin's charts ---------------------------- */
+
+const NO_GARMIN = { on: false, vo2: [], days: [], zones: [], workouts: [] };
+
+function GarminCard({ title, value, legend, note, height = 150, children }) {
+  const { CARD, BORDER, TEXT_SECONDARY, TEXT_MUTED, FONT_DISPLAY, FONT_MONO } = useTheme();
+  return (
+    <div style={{ background: CARD, borderColor: BORDER }} className="rounded-2xl border p-4">
+      <div className="flex items-center justify-between mb-2 gap-2">
+        <h2 style={{ fontFamily: FONT_DISPLAY }} className="text-sm font-semibold">{title}</h2>
+        {value && <span style={{ fontFamily: FONT_MONO, color: TEXT_SECONDARY }} className="text-xs shrink-0">{value}</span>}
+      </div>
+      {legend && (
+        <div className="flex flex-wrap gap-x-3 gap-y-1 mb-2">
+          {legend.map((l) => (
+            <span key={l.text} style={{ color: TEXT_SECONDARY }} className="flex items-center gap-1.5 text-[11px]">
+              <span style={{ background: l.color, opacity: l.opacity ?? 1, width: l.line ? 12 : 8, height: l.line ? 2 : 8, borderRadius: 2 }} />
+              {l.text}
+            </span>
+          ))}
+        </div>
+      )}
+      <div style={{ width: "100%", height }}>
+        <ResponsiveContainer>{children}</ResponsiveContainer>
+      </div>
+      <p style={{ color: TEXT_MUTED }} className="text-[11px] mt-2">{note}</p>
+    </div>
+  );
+}
+
+function BatteryCard({ data }) {
+  const { CARD, BORDER, TEXT_MUTED, ACCENT, ACCENT_2, FONT_MONO } = useTheme();
+  const tick = { fill: TEXT_MUTED, fontSize: 10 };
+  const last = data.filter((d) => d.battery).pop();
+  return (
+    <GarminCard title="Body Battery and readiness" value={`${last.label} · ${last.low}–${last.high}`}
+                legend={[{ text: "Body Battery, low to high (Garmin)", color: ACCENT_2, opacity: 0.55 }, { text: "Readiness (Oura)", color: ACCENT, line: true }]}
+                note="Two devices, two views of the same recovery. The bar runs from the day's lowest to its highest charge; today's is still moving. When both are low, take it easier.">
+      <ComposedChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+        <CartesianGrid stroke={BORDER} strokeDasharray="3 3" vertical={false} />
+        <XAxis dataKey="label" tick={tick} axisLine={{ stroke: BORDER }} tickLine={false} interval="preserveStartEnd" />
+        <YAxis domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tick={tick} axisLine={false} tickLine={false} width={28} />
+        <Tooltip cursor={{ fill: BORDER, opacity: 0.4 }}
+                 contentStyle={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 8, fontFamily: FONT_MONO, fontSize: 11 }}
+                 formatter={(v, name) => [Array.isArray(v) ? `${v[0]}–${v[1]}` : v, name]} />
+        <Bar dataKey="battery" name="Body Battery" fill={ACCENT_2} fillOpacity={0.55} radius={4} maxBarSize={data.length > 14 ? 6 : 12} isAnimationActive={false} />
+        <Line type="monotone" dataKey="readiness" name="Readiness" stroke={ACCENT} strokeWidth={2}
+              dot={data.length > 14 ? false : { r: 2.5, fill: ACCENT, stroke: CARD, strokeWidth: 1 }} connectNulls isAnimationActive={false} />
+      </ComposedChart>
+    </GarminCard>
+  );
+}
+
+function Vo2Card({ data, targets }) {
+  const { CARD, BORDER, TEXT_SECONDARY, TEXT_MUTED, ACCENT, FONT_MONO } = useTheme();
+  const tick = { fill: TEXT_MUTED, fontSize: 10 };
+  const last = data[data.length - 1];
+  const lastTyped = data.filter((d) => d.from === "log").pop();
+  const all = [...data.map((d) => d.value), ...targets.map((t) => t.value)];
+  const lo = Math.floor(Math.min(...all)) - 1, hi = Math.ceil(Math.max(...all)) + 1;
+  const day = (t) => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  return (
+    <GarminCard title="VO2max" value={`${last.value} mL/kg/min`} height={170}
+                note={`Read from Garmin, which works it out from your recorded sessions.${lastTyped ? ` Up to ${lastTyped.label} the values are the ones you typed in.` : ""}${targets.length ? " Dashed lines are your targets." : ""}`}>
+      <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+        <CartesianGrid stroke={BORDER} strokeDasharray="3 3" vertical={false} />
+        <XAxis dataKey="t" type="number" scale="time" domain={["dataMin", "dataMax"]} tickFormatter={day}
+               tick={tick} axisLine={{ stroke: BORDER }} tickLine={false} interval="preserveStartEnd" minTickGap={24} />
+        <YAxis domain={[lo, hi]} allowDecimals={false} tick={tick} axisLine={false} tickLine={false} width={28} />
+        <Tooltip contentStyle={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 8, fontFamily: FONT_MONO, fontSize: 11 }}
+                 labelFormatter={day}
+                 formatter={(v, name, item) => [v, item?.payload?.from === "log" ? "VO2max, typed in" : "VO2max, Garmin"]} />
+        {targets.map((t) => (
+          <ReferenceLine key={t.value} y={t.value} stroke={TEXT_MUTED} strokeDasharray="4 3" strokeWidth={1}
+                         label={{ value: `${t.value} · ${t.label}`, position: "insideTopLeft", fill: TEXT_SECONDARY, fontSize: 10 }} />
+        ))}
+        <Line type="linear" dataKey="value" name="VO2max" stroke={ACCENT} strokeWidth={2}
+              dot={{ r: data.length > 14 ? 2 : 3.5, fill: ACCENT, stroke: CARD, strokeWidth: data.length > 14 ? 0 : 1.5 }} isAnimationActive={false} />
+      </LineChart>
+    </GarminCard>
+  );
+}
+
+// One hue, light to strong: the zones are steps of one thing, not five things.
+const ZONE_STEPS = [["Z1", 0.2], ["Z2", 0.4], ["Z3", 0.6], ["Z4", 0.8], ["Z5", 1]];
+
+function ZoneMinutesCard({ data, zones }) {
+  const { CARD, BORDER, TEXT_MUTED, ACCENT, FONT_MONO } = useTheme();
+  const tick = { fill: TEXT_MUTED, fontSize: 10 };
+  const last = data[data.length - 1];
+  const range = (z) => (zones?.[z] ? ` ${zones[z].lo}${zones[z].hi ? `–${zones[z].hi}` : "+"}` : "");
+  return (
+    <GarminCard title="Minutes per HR zone" value={`${fmtMin(last.total)} this week`}
+                legend={ZONE_STEPS.map(([z, o]) => ({ text: z + range(z), color: ACCENT, opacity: o }))}
+                note={`Cardio recorded on your Garmin, week by week from Monday; strength and yoga are left out. The limits${zones ? " above are in bpm and" : ""} come from Garmin and change by themselves as you get fitter.`}>
+      <BarChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+        <CartesianGrid stroke={BORDER} strokeDasharray="3 3" vertical={false} />
+        <XAxis dataKey="label" tick={tick} axisLine={{ stroke: BORDER }} tickLine={false} interval="preserveStartEnd" />
+        <YAxis allowDecimals={false} tick={tick} axisLine={false} tickLine={false} width={28} />
+        <Tooltip cursor={{ fill: BORDER, opacity: 0.4 }}
+                 contentStyle={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 8, fontFamily: FONT_MONO, fontSize: 11 }}
+                 labelFormatter={(l) => `Week from ${l}`} formatter={(v, name) => [`${v} min`, name]} />
+        {ZONE_STEPS.map(([z, o]) => (
+          <Bar key={z} dataKey={z} name={z} stackId="z" fill={ACCENT} fillOpacity={o} stroke={CARD} strokeWidth={1}
+               maxBarSize={28} isAnimationActive={false} />
+        ))}
+      </BarChart>
+    </GarminCard>
   );
 }
 
@@ -3547,7 +3705,7 @@ function CalendarView(p) {
           {selInfo.activities.length > 0 && (
             <div className="space-y-1.5 mb-2">
               {selInfo.activities.map((a) => {
-                const detail = extraDetail(a, p.hrMax, selProgram);
+                const detail = extraDetail(a, p.hrMax, selProgram, p.watchZonesFor(p.calSelected));
                 return (
                   <div key={a.id} className="flex items-center justify-between gap-2">
                     <div className="min-w-0">

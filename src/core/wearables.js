@@ -261,3 +261,52 @@ export function connectionLabel(conn) {
   if (hours < 48) return `synced ${Math.round(hours)}h ago`;
   return `synced ${Math.round(hours / 24)}d ago`;
 }
+
+/* -------------------------------- Garmin ---------------------------------- */
+
+/**
+ * Garmin has no connection row and no Connect button: the server fetches it with
+ * a personal key, twice a day, for the one person that key belongs to. That
+ * person has a `garmin_sync_state` row; everyone else gets null and sees nothing.
+ * Separate from loadWearables on purpose: a failure here must not touch the rest.
+ */
+export async function loadGarminStatus(userId) {
+  const c = getClient();
+  if (!c || !isConfigured() || !userId) return null;
+  try {
+    const { data, error } = await c
+      .from("garmin_sync_state")
+      .select("last_synced_at, last_error")
+      .eq("user_id", userId)
+      .maybeSingle();
+    return error ? null : data || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// The longest normal gap between two runs is 15 hours (17:00 to 08:00). Past
+// this, two runs have been missed: also the only sign of a run that never
+// reached the function, because then no error is written.
+const GARMIN_STALE_HOURS = 26;
+
+/** What Settings says about Garmin: { text, warn }. Null for everyone without it. */
+export function garminLabel(state, allowed = true, now = Date.now()) {
+  if (!state) return null;
+  if (!allowed) return { text: "not syncing: needs your wearable consent", warn: true };
+  const at = state.last_synced_at ? Date.parse(state.last_synced_at) : NaN;
+  const when = Number.isFinite(at)
+    ? new Date(at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    : null;
+  const err = state.last_error || "";
+  const last = when ? ` Last worked ${when}.` : "";
+  // 401/403 on the token: the key has expired (a year at most) or was removed.
+  if (/^garmin token failed \((401|403)\)/.test(err)) {
+    return { text: `key no longer accepted: create a new one in Garmin and save it in Supabase.${last}`, warn: true };
+  }
+  // "run file: …" means the sessions did arrive and one file is tried again.
+  if (err && !err.startsWith("run file")) return { text: `last sync failed.${last}`, warn: true };
+  if (!when) return { text: "waiting for the first sync", warn: false };
+  if (now - at > GARMIN_STALE_HOURS * 3600000) return { text: `no sync since ${when}`, warn: true };
+  return { text: `synced ${when}`, warn: false };
+}

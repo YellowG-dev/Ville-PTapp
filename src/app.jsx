@@ -3062,10 +3062,10 @@ function AppInner({ setThemeId }) {
                   {recovery.series.some((p) => p.readiness != null || p.sleepH != null) && (
                     <div style={{ width: "100%", height: 120 }} className="mt-3">
                       <ResponsiveContainer>
-                        <LineChart data={recovery.series} margin={{ top: 4, right: 8, left: -22, bottom: 0 }}>
+                        <LineChart data={recovery.series} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
                           <CartesianGrid stroke={BORDER} strokeDasharray="3 3" vertical={false} />
                           <XAxis dataKey="label" tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={{ stroke: BORDER }} tickLine={false} interval="preserveStartEnd" />
-                          <YAxis yAxisId="l" domain={[0, 100]} tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={false} tickLine={false} width={28} />
+                          <YAxis yAxisId="l" tickFormatter={fmtTick} domain={[0, 100]} tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={false} tickLine={false} width={34} />
                           <YAxis yAxisId="r" orientation="right" hide domain={[0, 12]} />
                           <Tooltip contentStyle={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 8, fontFamily: FONT_MONO, fontSize: 11 }}
                                    formatter={(v, name) => [name === "Sleep" ? `${v} h` : v, name]} />
@@ -3107,10 +3107,10 @@ function AppInner({ setThemeId }) {
                   {loadSeries.length > 1 ? (
                     <div style={{ width: "100%", height: 150 }}>
                       <ResponsiveContainer>
-                        <LineChart data={loadSeries} margin={{ top: 4, right: 8, left: -12, bottom: 0 }}>
+                        <LineChart data={loadSeries} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
                           <CartesianGrid stroke={BORDER} strokeDasharray="3 3" vertical={false} />
                           <XAxis dataKey="label" tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={{ stroke: BORDER }} tickLine={false} interval="preserveStartEnd" />
-                          <YAxis domain={["dataMin - 2", "dataMax + 2"]} tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={false} tickLine={false} width={32} />
+                          <YAxis tickFormatter={fmtTick} allowDecimals={false} domain={["dataMin - 2", "dataMax + 2"]} tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={false} tickLine={false} width={34} />
                           <Tooltip contentStyle={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 8, fontFamily: FONT_MONO, fontSize: 11 }}
                                    formatter={(v) => [`${v} kg`, "Heaviest set"]} />
                           <Line type="monotone" dataKey="maxWeight" stroke={ACCENT} strokeWidth={2.5} dot={{ r: 2, fill: ACCENT }} />
@@ -3132,10 +3132,10 @@ function AppInner({ setThemeId }) {
                   <h2 style={{ fontFamily: FONT_DISPLAY }} className="text-sm font-semibold mb-3">Consistency</h2>
                   <div style={{ width: "100%", height: 140 }}>
                     <ResponsiveContainer>
-                      <LineChart data={completionSeries} margin={{ top: 4, right: 8, left: -18, bottom: 0 }}>
+                      <LineChart data={completionSeries} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
                         <CartesianGrid stroke={BORDER} strokeDasharray="3 3" vertical={false} />
                         <XAxis dataKey="label" tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={{ stroke: BORDER }} tickLine={false} interval="preserveStartEnd" />
-                        <YAxis domain={[0, 100]} tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={false} tickLine={false} width={30} />
+                        <YAxis tickFormatter={fmtTick} domain={[0, 100]} tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={false} tickLine={false} width={34} />
                         <Tooltip contentStyle={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 8, fontFamily: FONT_MONO, fontSize: 11 }}
                                  formatter={(v) => [`${v}%`, "Complete"]} />
                         <Line type="monotone" dataKey="pct" stroke={ACCENT_2} strokeWidth={2.5} dot={false} />
@@ -3177,6 +3177,10 @@ function AppInner({ setThemeId }) {
 
 /* ------------------------------ Sub-components ---------------------------- */
 
+// Axis numbers, as in Coach: at most one decimal. An axis that starts at "lowest
+// value minus 1" would otherwise read 84.17500000000001.
+const fmtTick = (v) => +Number(v).toFixed(1);
+
 function ChartCard({ title, note, data, color, domain, unit, kind, totalWindow, reference, referenceLabel, hideValue }) {
   const { BG, CARD, BORDER, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_MUTED, ACCENT, ACCENT_2,
           HEAT_RGB, FONT_DISPLAY, FONT_BODY, FONT_MONO, FONT_IMPORT, CATS, OK_COLOR,
@@ -3184,7 +3188,8 @@ function ChartCard({ title, note, data, color, domain, unit, kind, totalWindow, 
   const latest = data[data.length - 1];
   const isTotal = kind === "total";
   const lineKey = isTotal ? "total" : "avg";
-  const axisDomain = isTotal ? [0, "dataMax + 2"] : domain;
+  // The axis always reaches the dashed line; before, a low week hid it.
+  const axisDomain = isTotal ? [0, (max) => Math.max(max, reference ?? 0) + 2] : domain;
   return (
     <div style={{ background: CARD, borderColor: BORDER }} className="rounded-2xl border p-4">
       <div className="flex items-center justify-between mb-3 gap-2">
@@ -3201,10 +3206,10 @@ function ChartCard({ title, note, data, color, domain, unit, kind, totalWindow, 
       </div>
       <div style={{ width: "100%", height: 150 }}>
         <ResponsiveContainer>
-          <LineChart data={data} margin={{ top: 4, right: 8, left: -20, bottom: 0 }}>
+          <LineChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
             <CartesianGrid stroke={BORDER} strokeDasharray="3 3" vertical={false} />
             <XAxis dataKey="label" tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={{ stroke: BORDER }} tickLine={false} interval="preserveStartEnd" />
-            <YAxis domain={axisDomain} tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={false} tickLine={false} width={26} />
+            <YAxis tickFormatter={fmtTick} allowDecimals={false} domain={axisDomain} tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={false} tickLine={false} width={34} />
             <Tooltip contentStyle={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 8, fontFamily: FONT_MONO, fontSize: 11 }} />
             {reference != null && (
               <ReferenceLine y={reference} stroke={TEXT_MUTED} strokeDasharray="4 3" strokeWidth={1} />

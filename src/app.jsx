@@ -1620,10 +1620,11 @@ function AppInner({ setThemeId }) {
     return out;
   }, [log, viewedKey]);
 
-  // Same history, keyed by movement name instead of load key. Only consulted
-  // when a SWAPPED exercise has nothing under its own key yet, so a lift done
-  // in another slot (Bulgarian split squat logged in Session A, swapped in for
-  // hip thrust in Session B) still shows its last numbers.
+  // Same history, keyed by movement name instead of load key. The "Last: …"
+  // line shows whichever is newer, this or the slot's own history: a barbell
+  // bench press swapped in for dumbbell bench (Session C) must show the one done
+  // in Session A last week, not the previous swap from six weeks ago — and the
+  // other way round.
   const lastLoadsMovement = useMemo(
     () => lastLoadsByMovement(log, viewedKey, strengthNameFor),
     [log, viewedKey],
@@ -2783,10 +2784,11 @@ function AppInner({ setThemeId }) {
                                 const lk = loadKeyFor(task.id, rec);
                                 const swapped = Boolean(sub?.name);
                                 const ownLast = lastLoads[lk];
-                                // Swap with no history in this slot: borrow the newest
-                                // log of the same movement from anywhere else.
-                                const last = ownLast || (swapped ? lastLoadsMovement[slugify(sub.name)] : undefined);
-                                const lastFromElsewhere = Boolean(last && !ownLast);
+                                // "Last" is the NEWEST earlier log of the movement being done
+                                // now, whichever slot it was logged in. Own slot wins a tie.
+                                const moveLast = lastLoadsMovement[slugify(swapped ? sub.name : task.name)];
+                                const last = moveLast && (!ownLast || moveLast.dateObj > ownLast.dateObj) ? moveLast : ownLast;
+                                const lastFromElsewhere = Boolean(last && last !== ownLast);
                                 const lastNote = lastExNotes[task.id];
                                 return (
                                   <>

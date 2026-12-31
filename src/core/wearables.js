@@ -266,7 +266,7 @@ export function connectionLabel(conn) {
 
 /**
  * Garmin has no connection row and no Connect button: the server fetches it with
- * a personal key, twice a day, for the one person that key belongs to. That
+ * a personal key, three times a day, for the one person that key belongs to. That
  * person has a `garmin_sync_state` row; everyone else gets null and sees nothing.
  * Separate from loadWearables on purpose: a failure here must not touch the rest.
  */
@@ -316,8 +316,8 @@ export async function loadGarminData(userId, now = new Date()) {
   }
 }
 
-// The longest normal gap between two runs is 15 hours (17:00 to 08:00). Past
-// this, two runs have been missed: also the only sign of a run that never
+// The longest normal gap between two runs is 11 hours (21:17 to 08:17). Past
+// this, at least two runs have been missed: also the only sign of a run that never
 // reached the function, because then no error is written.
 const GARMIN_STALE_HOURS = 26;
 

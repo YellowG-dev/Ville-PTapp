@@ -29,12 +29,13 @@ import {
 
 import {
   resolveSchedule, buildSections, buildHistoryRows, isTaskDone, countableTasks,
-  computeSeries, computeRollingTotal, computeLoadSeries, targetMet,
+  computeSeries, computeRollingTotal, targetMet,
   suggestDeloadWeek, resolveTesting, SKIP_REASONS, dateKey, daysBetween, getISOWeek,
   loadKeyFor, labelForLoadKey, groupLoadKeysByName, lastLoadsByMovement, slugify, stepsAutoTicks,
 } from "./core/engine.js";
 import { THEMES, THEME_IDS } from "./core/themes.js";
-import { variantsFor } from "./core/patterns.js";
+import { variantsFor, PATTERNS } from "./core/patterns.js";
+import { strengthSeries, knownMovements, suggestMovements, canonicalName, lastDoneLabel } from "./core/movements.js";
 import { computeStreak, buildHeatmapCells } from "./core/stats.js";
 import { createStore, localStorageAdapter } from "./core/storage.js";
 import { removeActivityOverride } from "./core/overrides.js";
@@ -1501,7 +1502,8 @@ function AppInner({ setThemeId }) {
     const found = new Set();
     Object.values(log).forEach((r) => {
       Object.entries(r?.loads || {}).forEach(([id, arr]) => {
-        if ((arr || []).some((e) => e?.w != null)) found.add(id);
+        // Reps alone count too: a bodyweight set may have an empty kg box.
+        if ((arr || []).some((e) => e?.w != null || e?.r != null)) found.add(id);
       });
     });
     // One entry per movement: the same lift logged under several slot ids or
@@ -1515,9 +1517,12 @@ function AppInner({ setThemeId }) {
     }
   }, [exercisesWithHistory, selectedExerciseId]);
 
-  const loadSeries = useMemo(() => {
+  // Kilos for a loaded lift, total reps for a bodyweight one (movements.js).
+  const strengthChart = useMemo(() => {
     const sel = exercisesWithHistory.find((e) => e.id === selectedExerciseId);
-    return sel ? computeLoadSeries(log, sel.keys, todayKey).slice(-30) : [];
+    if (!sel) return { mode: "kg", data: [], latest: null };
+    const c = strengthSeries(log, sel.keys, todayKey);
+    return { ...c, data: c.data.slice(-30) };
   }, [log, exercisesWithHistory, selectedExerciseId, todayKey]);
 
   /**
@@ -1629,6 +1634,15 @@ function AppInner({ setThemeId }) {
     () => lastLoadsByMovement(log, viewedKey, strengthNameFor),
     [log, viewedKey],
   );
+
+  // Names offered while a swap is typed by hand, so a known lift is not saved
+  // under a second spelling and does not start a second history.
+  const swapNames = useMemo(() => knownMovements({
+    log,
+    programNames: Object.values(blocksFor(PROGRAM, "strength")).flatMap((b) => b.exercises.map((e) => e.name)),
+    libraryNames: Object.values(PATTERNS).flat().map((v) => v.name),
+    lastByMovement: lastLoadsMovement,
+  }), [log, lastLoadsMovement]);
 
   // The most recent earlier note per exercise, with the day it was written.
   // Keyed by the exercise's own id, never by the swapped variant, so the note
@@ -2086,7 +2100,7 @@ function AppInner({ setThemeId }) {
                           {garminLine.warn ? "⚠ " : ""}{garminLine.text}
                         </p>
                         <p style={{ color: TEXT_MUTED }} className="text-[11px]">
-                          Fetched by the server twice a day. Nothing to connect here.
+                          Fetched by the server three times a day. Nothing to connect here.
                         </p>
                       </div>
                     )}
@@ -2854,6 +2868,9 @@ function AppInner({ setThemeId }) {
                                         noGym: Boolean(section.noGym),
                                       });
                                       const open = swapOpen === task.id;
+                                      const typed = swapFree[task.id] || "";
+                                      const typing = open && typed.trim().length >= 2;
+                                      const hits = typing ? suggestMovements(typed, swapNames, { exclude: [task.name] }) : [];
                                       if (swapped) {
                                         return (
                                           <div style={{ borderColor: BORDER }} className="pt-2 border-t space-y-1.5">
@@ -2901,12 +2918,34 @@ function AppInner({ setThemeId }) {
                                                 <button onClick={() => setSwapOpen(null)} style={{ color: TEXT_SECONDARY }}
                                                         className="text-[11px] font-semibold">Cancel</button>
                                               </div>
-                                              {opts.length === 0 && (
+                                              {/* While typing, the matching known names take the place of the
+                                                  standard list, above the box where the keyboard cannot cover them. */}
+                                              {typing && hits.map((h) => (
+                                                <button key={h.name} data-swap-hit=""
+                                                        onClick={() => {
+                                                          setSwap(task.id, h.name, null);
+                                                          setSwapFree((p) => ({ ...p, [task.id]: "" }));
+                                                          setSwapOpen(null);
+                                                        }}
+                                                        style={{ borderColor: cat.color, color: TEXT_PRIMARY }}
+                                                        className="w-full text-left text-[11px] px-2.5 py-1.5 rounded-lg border flex items-center justify-between">
+                                                  <span>{h.name}</span>
+                                                  <span style={{ color: TEXT_MUTED }} className="text-[10px]">{lastDoneLabel(h.last, viewedDate)}</span>
+                                                </button>
+                                              ))}
+                                              {typing && hits.length === 0 && (
+                                                <p style={{ color: TEXT_MUTED }} className="text-[11px]">
+                                                  {slugify(canonicalName(typed, swapNames)) === slugify(task.name)
+                                                    ? "That is the prescribed exercise."
+                                                    : 'No match. "Use" saves it as a new exercise with its own history.'}
+                                                </p>
+                                              )}
+                                              {!typing && opts.length === 0 && (
                                                 <p style={{ color: TEXT_MUTED }} className="text-[11px]">
                                                   No alternatives available for this session.
                                                 </p>
                                               )}
-                                              {opts.map((v) => (
+                                              {!typing && opts.map((v) => (
                                                 <button key={v.name}
                                                         onClick={() => { setSwap(task.id, v.name, null); setSwapOpen(null); }}
                                                         style={{ borderColor: BORDER, color: TEXT_PRIMARY }}
@@ -2916,13 +2955,13 @@ function AppInner({ setThemeId }) {
                                                 </button>
                                               ))}
                                               <div className="flex gap-1.5">
-                                                <input type="text" value={swapFree[task.id] ?? ""}
+                                                <input type="text" value={typed}
                                                        onChange={(e) => setSwapFree((p) => ({ ...p, [task.id]: e.target.value }))}
                                                        placeholder="Something else…"
                                                        style={{ color: TEXT_PRIMARY, borderColor: BORDER, background: BG }}
                                                        className="flex-1 min-w-0 text-[11px] px-2.5 py-1.5 rounded-lg border" />
                                                 <button onClick={() => {
-                                                          const t = (swapFree[task.id] || "").trim();
+                                                          const t = canonicalName(typed, swapNames);
                                                           if (!t) return;
                                                           setSwap(task.id, t, null);
                                                           setSwapFree((p) => ({ ...p, [task.id]: "" }));
@@ -3106,20 +3145,27 @@ function AppInner({ setThemeId }) {
                       {exercisesWithHistory.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
                     </select>}
                   </div>
-                  {loadSeries.length > 1 ? (
+                  {strengthChart.data.length > 1 ? (<>
                     <div style={{ width: "100%", height: 150 }}>
                       <ResponsiveContainer>
-                        <LineChart data={loadSeries} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                        <LineChart data={strengthChart.data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
                           <CartesianGrid stroke={BORDER} strokeDasharray="3 3" vertical={false} />
                           <XAxis dataKey="label" tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={{ stroke: BORDER }} tickLine={false} interval="preserveStartEnd" />
                           <YAxis tickFormatter={fmtTick} allowDecimals={false} domain={["dataMin - 2", "dataMax + 2"]} tick={{ fill: TEXT_MUTED, fontSize: 10 }} axisLine={false} tickLine={false} width={34} />
                           <Tooltip contentStyle={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 8, fontFamily: FONT_MONO, fontSize: 11 }}
-                                   formatter={(v) => [`${v} kg`, "Heaviest set"]} />
-                          <Line type="monotone" dataKey="maxWeight" stroke={ACCENT} strokeWidth={2.5} dot={{ r: 2, fill: ACCENT }} />
+                                   formatter={(v, _n, item) => (strengthChart.mode === "reps"
+                                     ? [`${v} in ${item.payload.sets} set${item.payload.sets === 1 ? "" : "s"}, best set ${item.payload.best}`, "Reps"]
+                                     : [`${v} kg`, "Heaviest set"])} />
+                          <Line type="monotone" dataKey={strengthChart.mode === "reps" ? "totalReps" : "maxWeight"} stroke={ACCENT} strokeWidth={2.5} dot={{ r: 2, fill: ACCENT }} />
                         </LineChart>
                       </ResponsiveContainer>
                     </div>
-                  ) : (
+                    <p style={{ color: TEXT_MUTED }} className="text-[11px] mt-2">
+                      {strengthChart.mode === "reps"
+                        ? `All reps in the session, done without added weight. Latest: ${strengthChart.latest.totalReps} reps in ${strengthChart.latest.sets} set${strengthChart.latest.sets === 1 ? "" : "s"}, best set ${strengthChart.latest.best}.`
+                        : "Heaviest set of each session, in kg."}
+                    </p>
+                  </>) : (
                     <p style={{ color: TEXT_MUTED }} className="text-xs">
                       {exercisesWithHistory.length === 0
                         ? "Type the weight and reps into each set while you train, and your progress appears here — one line per exercise."

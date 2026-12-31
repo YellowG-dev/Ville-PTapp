@@ -69,6 +69,7 @@ node test-block-sports.mjs           # MUST end "0 failed" — a planned session
 node test-two-devices.mjs            # MUST end "0 failed" — one session from two devices is offered and counted once
 node test-garmin-status.mjs          # MUST end "0 failed" — the Garmin sync line in Settings
 node test-swap-last.mjs              # MUST end "0 failed" — "Last" is the newest log of the same movement, in any slot
+node test-movements.mjs               # MUST end "0 failed" — reps chart at bodyweight, known names offered for a typed swap
 node test-steps-autotick.mjs         # MUST end "0 failed" — the walk task ticks from Oura steps
 node test-consent.mjs                # MUST end "0 failed" — nothing reaches the cloud without consent C1
 npm run build                        # esbuild + tailwind, both, already wired

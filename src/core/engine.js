@@ -1,4 +1,5 @@
 import { getISOWeek, dateKey, daysBetween } from "./dates.js";
+import { breakStates, NO_BREAK } from "./break-rule.js";
 
 /**
  * The engine. Knows how a training app WORKS; knows nothing about any
@@ -24,6 +25,8 @@ import { getISOWeek, dateKey, daysBetween } from "./dates.js";
  *   - testing schedule program.testing -> a section that appears when due
  *   - deload hint      program.deloadWave -> SUGGESTS a deload week; it never
  *                      switches one on. The user's weekly toggle decides.
+ *   - break rule       program.breakRule -> tasks marked `paused`: left out of
+ *                      every count, neither done nor missed
  */
 
 /* --------------------------------- Skips --------------------------------- */
@@ -234,6 +237,92 @@ function prescWithBpm(presc, e, opt) {
   return lo && hi ? presc + " (" + lo + "\u2013" + hi + " bpm)" : presc;
 }
 
+/* ------------------------------- Break rule ------------------------------- */
+
+const patternsOf = new WeakMap(); // programme -> Map(exercise id -> pattern)
+
+function patternIn(program, id) {
+  if (!program) return null;
+  let m = patternsOf.get(program);
+  if (!m) {
+    m = new Map();
+    for (const group of Object.values(program.blocks || {})) {
+      for (const block of Object.values(group || {})) {
+        for (const e of (block && block.exercises) || []) if (e.pattern && !m.has(e.id)) m.set(e.id, e.pattern);
+      }
+    }
+    patternsOf.set(program, m);
+  }
+  return m.get(id) || null;
+}
+
+/**
+ * The break state (break-rule.js) of each day in `days`: { [day]: state }.
+ *
+ * The rule is the one in the programme in force on THAT day; the scores are all
+ * of `scoreLog` up to it, so a break holds across a change of programme. One
+ * pass over the log per rule. `programOrFn`: an object or a resolver.
+ */
+export function breakStatesFor(days, scoreLog, programOrFn) {
+  const memo = new Map();
+  const programOn = (day) => {
+    if (typeof programOrFn !== "function") return programOrFn;
+    if (!memo.has(day)) {
+      const [y, m, d] = day.split("-").map(Number);
+      memo.set(day, programOrFn(new Date(y, m - 1, d)));
+    }
+    return memo.get(day);
+  };
+  const out = {};
+  const daysByRule = new Map();
+  for (const day of days) {
+    const p = programOn(day);
+    const rule = p && p.breakRule;
+    if (!rule) { out[day] = NO_BREAK; continue; }
+    if (!daysByRule.has(rule)) daysByRule.set(rule, []);
+    daysByRule.get(rule).push(day);
+  }
+  daysByRule.forEach((ds, rule) => {
+    const patterns = rule.patterns || [];
+    Object.assign(out, breakStates(rule, scoreLog, ds, (id, day) => patterns.includes(patternIn(programOn(day), id))));
+  });
+  return out;
+}
+
+/** Which slots, blocks ("slot/key") and patterns a phase puts on a break. */
+function breakCover(rule, phase) {
+  if (!rule || !phase || phase === "none") return null;
+  const first = phase === "break";
+  return {
+    slots: (first ? rule.breakSlots : rule.lastSlots) || [],
+    blocks: (first ? rule.breakBlocks : rule.lastBlocks) || [],
+    patterns: (first && rule.patterns) || [],
+    notes: (rule.notes && rule.notes[phase]) || {},
+  };
+}
+
+/**
+ * `paused: true` on each task the rule covers that is not done. Doing it anyway,
+ * or swapping it, makes it done, so it un-pauses by itself. A section whose
+ * countable tasks are all paused is paused too. `breakNote` is the rule's own
+ * text for the session, paused or not.
+ */
+function pauseSection(section, slotName, value, cover, record) {
+  const at = slotName + "/" + value;
+  const whole = cover.slots.includes(slotName) || cover.blocks.includes(at);
+  const tasks = section.tasks.map((t) => {
+    const covered = whole || (section.cat === "strength" && t.pattern && cover.patterns.includes(t.pattern));
+    return covered && !isTaskDone(t, record) ? { ...t, paused: true } : t;
+  });
+  const countable = tasks.filter(isCountable);
+  return {
+    ...section,
+    tasks,
+    ...(countable.length && countable.every((t) => t.paused) ? { paused: true } : {}),
+    ...(cover.notes[at] ? { breakNote: cover.notes[at] } : {}),
+  };
+}
+
 /* ------------------------------- Sections -------------------------------- */
 
 function mapTask(e, opt) {
@@ -305,6 +394,10 @@ function markCardioTasks(block, tasks) {
  *
  * Daily sections survive a skip: mobility, checks and nutrition still apply
  * when you are ill. Only training is removed.
+ *
+ * `opts.breakPhase` is the day's phase from breakStatesFor(). With it, and a
+ * `breakRule` in the programme, the scheduled slots carry `paused` and
+ * `breakNote` (see pauseSection). Extras, daily sections and tests never do.
  */
 export function buildSections(date, opts, programOrFn) {
   // Accepts a resolver, like resolveSchedule — see the note there. Resolved
@@ -351,19 +444,21 @@ export function buildSections(date, opts, programOrFn) {
     });
   }
 
+  const cover = breakCover(program.breakRule, o.breakPhase);
   for (const slotName of program.slots) {
     const value = info.slots[slotName];
     if (!value) continue;
     const block = program.blocks[slotName] && program.blocks[slotName][value];
     if (!block) continue;
-    sections.push({
+    const section = {
       key: slotName,
       cat: block.cat || slotName,
       noGym: Boolean(block.noGym),
       title: block.label,
       subtitle: isGentler ? block.gentlerNote || program.gentlerNote : block.subtitle || null,
       tasks: markCardioTasks(block, block.exercises.map((e) => mapTask(e, opt))),
-    });
+    };
+    sections.push(cover ? pauseSection(section, slotName, value, cover, record) : section);
   }
 
   if (info.activities.length) {
@@ -483,9 +578,14 @@ export function stepsAutoTicks(sections, rec, steps) {
   return out;
 }
 
-/** Tasks that count toward the day's percentage — notes and cardio result fields are excluded. */
+const isCountable = (t) => t.type !== "notes" && !t.resultField;
+
+/**
+ * Tasks that count toward the day's percentage — notes, cardio result fields and
+ * tasks on a break are excluded.
+ */
 export function countableTasks(sections) {
-  return sections.flatMap((s) => s.tasks).filter((t) => t.type !== "notes" && !t.resultField);
+  return sections.flatMap((s) => s.tasks).filter((t) => isCountable(t) && !t.paused);
 }
 
 /* ------------------------------- History --------------------------------- */
@@ -493,12 +593,17 @@ export function countableTasks(sections) {
 /**
  * One row per logged day, rebuilding that day's actual task list so old
  * percentages stay correct even after the program changes.
+ *
+ * `opts.scoreLog` is where the break rule reads its scores (default: `log`). A
+ * caller that hands over only part of a person's days must pass the full log
+ * here, or a break that began outside that part is lost.
  */
-export function buildHistoryRows(log, overrides, program) {
+export function buildHistoryRows(log, overrides, program, opts) {
   // `program` may be a resolver: (date) -> program. Every day is then scored
   // against the version in force on that day, which is the whole point —
   // a day logged under Block 1 must not be re-scored against Block 2.
   const programFor = typeof program === "function" ? program : () => program;
+  const breaks = breakStatesFor(Object.keys(log), (opts && opts.scoreLog) || log, program);
   return Object.keys(log)
     .sort()
     .map((dstr) => {
@@ -512,7 +617,7 @@ export function buildHistoryRows(log, overrides, program) {
 
       const sections = buildSections(
         dateObj,
-        { weekType: weekType, gentler: gentler, overrides: overrides, hrMax: hrMax, record: rec },
+        { weekType: weekType, gentler: gentler, overrides: overrides, hrMax: hrMax, record: rec, breakPhase: breaks[dstr].phase },
         p
       );
 
@@ -520,10 +625,10 @@ export function buildHistoryRows(log, overrides, program) {
       let total = 0;
       let doneCount = 0;
       for (const sec of sections) {
-        if (!sec.tasks.length) continue;
+        if (!sec.tasks.length || sec.paused) continue;
         if (!byCat[sec.cat]) byCat[sec.cat] = { total: 0, done: 0 };
         for (const task of sec.tasks) {
-          if (task.type === "notes" || task.resultField) continue;
+          if (!isCountable(task) || task.paused) continue;
           byCat[sec.cat].total += 1;
           total += 1;
           if (isTaskDone(task, rec)) {

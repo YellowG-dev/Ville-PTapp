@@ -72,6 +72,8 @@ node test-swap-last.mjs              # MUST end "0 failed" — "Last" is the new
 node test-movements.mjs               # MUST end "0 failed" — reps chart at bodyweight, known names offered for a typed swap
 node test-steps-autotick.mjs         # MUST end "0 failed" — the walk task ticks from Oura steps
 node test-consent.mjs                # MUST end "0 failed" — nothing reaches the cloud without consent C1
+node test-break-rule.mjs             # MUST end "0 failed" — sessions pause by a daily score; no rule, no change
+node test-break-rule-app.mjs         # MUST end "0 failed" — the break rule on screen
 npm run build                        # esbuild + tailwind, both, already wired
 ```
 

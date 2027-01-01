@@ -110,7 +110,7 @@ export const OPTIONAL_KEYS = [
   "schemaVersion", "testing", "mobility", "nutritionTargets", "programView",
   "deloadAnchor", "deloadWave", "gentlerNote", "restLabel", "restSubtitle",
   "showDeloadToggle", "usesHeartRate", "startDate",
-  "hrZones", "hrZonesSource", "cardioTypes",
+  "hrZones", "hrZonesSource", "cardioTypes", "breakRule",
 ];
 
 /* -------------------------------- validate -------------------------------- */
@@ -356,6 +356,9 @@ export function validate(def) {
   if (!isObj(def.daily) && !Array.isArray(def.daily)) E("daily must be an object or array");
   else validateDailyAuto(def.daily, E);
 
+  // --- breakRule: sessions pause by a daily score (break-rule.js).
+  if (def.breakRule !== undefined) validateBreakRule(def, E);
+
   // --- programView: the generated Program tab.
   if (def.programView !== undefined) {
     validateProgramView(def, E, W);
@@ -407,6 +410,105 @@ function validateDailyAuto(daily, E) {
       });
     }
   });
+}
+
+/* ------------------------------- break rule --------------------------------- */
+
+/** Every id in the programme outside the rule itself, with the daily scales apart. */
+function idsOutsideRule(def) {
+  const ids = new Set();
+  const walk = (v) => {
+    if (Array.isArray(v)) { v.forEach(walk); return; }
+    if (!isObj(v)) return;
+    if (isStr(v.id)) ids.add(v.id);
+    if (isStr(v.countId)) ids.add(v.countId);
+    Object.values(v).forEach(walk);
+  };
+  const { breakRule, ...rest } = def;
+  // A bad definition may hold a cycle; findNonData reports it, this must not hang.
+  try { walk(JSON.parse(JSON.stringify(rest))); } catch { /* reported below */ }
+  const scales = def.tracking && def.tracking.scales;
+  if (Array.isArray(scales)) scales.filter(isStr).forEach((id) => ids.add(id));
+  return ids;
+}
+
+function dailyScaleIds(def) {
+  const out = [];
+  for (const sec of Array.isArray(def.daily) ? def.daily : []) {
+    if (!isObj(sec)) continue;
+    const variants = isObj(sec.byDayType) ? Object.values(sec.byDayType).filter(isObj) : [];
+    for (const list of [sec.tasks, ...variants.map((v) => v.tasks)]) {
+      if (Array.isArray(list)) list.forEach((t) => { if (isObj(t) && t.type === "scale") out.push(t.id); });
+    }
+  }
+  return out;
+}
+
+/**
+ * `breakRule` (1 Jan 2027): a high score on one daily scale puts sessions and
+ * exercises on a break. The numbers, slots, blocks ("slot/key") and every word
+ * the client reads are data. Slots and blocks must exist, or the rule would
+ * silently cover nothing.
+ */
+function validateBreakRule(def, E) {
+  const r = def.breakRule;
+  if (!isObj(r)) { E("breakRule must be an object"); return; }
+
+  if (!isStr(r.scaleId) || !dailyScaleIds(def).includes(r.scaleId)) {
+    E(`breakRule.scaleId "${r.scaleId}" is not a daily task of type "scale"`);
+  }
+  const nums = [r.releaseAt, r.cautionAt, r.breakAt];
+  if (!nums.every(Number.isInteger) || !(r.releaseAt < r.cautionAt && r.cautionAt < r.breakAt)) {
+    E(`breakRule needs whole numbers with releaseAt < cautionAt < breakAt (got ${nums.map((n) => JSON.stringify(n)).join(", ")})`);
+  }
+  if (!Number.isInteger(r.minDays) || r.minDays < 1) {
+    E(`breakRule.minDays must be a whole number of at least 1 (got ${JSON.stringify(r.minDays)})`);
+  }
+
+  const list = (key, each) => {
+    if (r[key] === undefined) return;
+    if (!Array.isArray(r[key]) || !r[key].every(isStr)) { E(`breakRule.${key} must be an array of strings`); return; }
+    if (each) r[key].forEach(each);
+  };
+  const blockMustExist = (at) => (v) => {
+    const i = v.indexOf("/");
+    const group = i > 0 && isObj(def.blocks) ? def.blocks[v.slice(0, i)] : null;
+    if (!isObj(group) || !isObj(group[v.slice(i + 1)])) E(`breakRule.${at} names "${v}", which is not a block (slot/key)`);
+  };
+  for (const key of ["breakSlots", "lastSlots"]) {
+    list(key, (s) => { if (!def.slots.includes(s)) E(`breakRule.${key} names "${s}", which is not in slots`); });
+  }
+  for (const key of ["breakBlocks", "lastBlocks"]) list(key, blockMustExist(key));
+  list("patterns");
+
+  if (r.notes !== undefined) {
+    if (!isObj(r.notes)) E("breakRule.notes must be an object");
+    else for (const [phase, notes] of Object.entries(r.notes)) {
+      if (!["break", "caution", "ease"].includes(phase)) { E(`breakRule.notes.${phase} is not a phase (break, caution, ease)`); continue; }
+      if (!isObj(notes)) { E(`breakRule.notes.${phase} must be an object`); continue; }
+      for (const [at, text] of Object.entries(notes)) {
+        blockMustExist(`notes.${phase}`)(at);
+        if (!isStr(text)) E(`breakRule.notes.${phase}["${at}"] must be a non-empty string`);
+      }
+    }
+  }
+  if (r.title !== undefined && !isStr(r.title)) E("breakRule.title must be a non-empty string when present");
+
+  const taken = idsOutsideRule(def);
+  for (const key of ["flag", "test"]) {
+    const t = r[key];
+    if (t === undefined) continue;
+    if (!isObj(t) || !isStr(t.id) || !isStr(t.label)) { E(`breakRule.${key} must have an id and a label`); continue; }
+    if (taken.has(t.id)) E(`breakRule.${key}.id "${t.id}" is already used elsewhere in the programme`);
+    taken.add(t.id);
+  }
+  if (isObj(r.flag) && r.flag.advice !== undefined && !isStr(r.flag.advice)) E("breakRule.flag.advice must be a non-empty string when present");
+  if (isObj(r.test) && r.test.options !== undefined) {
+    if (!Array.isArray(r.test.options)) E("breakRule.test.options must be an array");
+    else r.test.options.forEach((o, i) => {
+      if (!isObj(o) || !isStr(o.label) || !isStr(o.value)) E(`breakRule.test.options[${i}] must have a label and a value`);
+    });
+  }
 }
 
 /* -------------------------------- cardio ------------------------------------ */

@@ -32,7 +32,9 @@ import {
   computeSeries, computeRollingTotal, targetMet,
   suggestDeloadWeek, resolveTesting, SKIP_REASONS, dateKey, daysBetween, getISOWeek,
   loadKeyFor, labelForLoadKey, groupLoadKeysByName, lastLoadsByMovement, slugify, stepsAutoTicks,
+  breakStatesFor,
 } from "./core/engine.js";
+import { shownBreak } from "./core/break-rule.js";
 import { THEMES, THEME_IDS } from "./core/themes.js";
 import { variantsFor, PATTERNS } from "./core/patterns.js";
 import { strengthSeries, knownMovements, suggestMovements, canonicalName, lastDoneLabel } from "./core/movements.js";
@@ -305,6 +307,81 @@ function WorkoutOffer({ label, text, confirmLabel, onConfirm, onDismiss, color, 
         {onDismiss && (
           <button onClick={onDismiss} style={{ color: TEXT_SECONDARY, borderColor: BORDER }}
                   className="text-[11px] font-semibold px-3 py-1 rounded-lg border">{dismissLabel || "Dismiss"}</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The label every paused session and exercise carries. Muted on purpose: a break is not a fault. */
+function BreakBadge() {
+  const { CATS, BADGE } = useTheme();
+  return (
+    <span data-break-badge=""
+          style={{ background: BADGE.neutral.tint, color: CATS.check.color, borderColor: BADGE.neutral.border }}
+          className="text-[10px] px-1.5 py-0.5 rounded-full border font-medium shrink-0 whitespace-nowrap">On a break</span>
+  );
+}
+
+const breakDate = (dstr) => {
+  const [y, m, d] = dstr.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+};
+
+/** The sessions that open last, by name: "Run", "Run and Ski". */
+function lastNames(rule, program) {
+  const names = [
+    ...(rule.lastSlots || []).map((s) => slotMetaFor(program, s).label),
+    ...(rule.lastBlocks || []).map((at) => {
+      const i = at.indexOf("/");
+      return blocksFor(program, at.slice(0, i))[at.slice(i + 1)]?.label;
+    }),
+  ].filter(Boolean);
+  const text = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
+  return { text: text || "The last sessions", one: names.length === 1 };
+}
+
+/**
+ * What the break rule (core/break-rule.js) means for the day on screen: one
+ * sentence, and while the last sessions wait for the first step, its buttons.
+ */
+function BreakBanner({ rule, state, program, dayKey, picked, onPick }) {
+  const { CARD, BORDER, ACCENT, TEXT_SECONDARY, TEXT_MUTED, ON_ACCENT, FONT_DISPLAY } = useTheme();
+  if (!rule || state.phase === "none") return null;
+  const last = lastNames(rule, program);
+  const low = `${rule.releaseAt} or lower`;
+  const text = state.phase === "break"
+    ? (dayKey < state.earliest
+      ? `On a break until at least ${breakDate(state.earliest)}, and until you log ${low}.`
+      : `Opens when you log ${low}.`)
+    : state.phase === "ease"
+      ? `${last.text} ${last.one ? "opens" : "open"} after the first step and a score of ${low} the next day.`
+      : `${last.text} ${last.one ? "is" : "are"} off until you log ${low}.`;
+  const options = (rule.test && rule.test.options) || [];
+  // Done on an earlier day: nothing left to press here.
+  const buttons = state.phase === "ease" && options.length > 0 && (!state.test || state.test === dayKey);
+  return (
+    <div data-break-banner={state.phase} className="px-4 max-w-md mx-auto mb-3">
+      <div style={{ background: CARD, borderColor: BORDER, borderLeftColor: ACCENT }} className="rounded-2xl border border-l-4 px-4 py-3">
+        <h2 style={{ fontFamily: FONT_DISPLAY }} className="text-sm font-semibold">{rule.title || "Break"}</h2>
+        <p style={{ color: TEXT_SECONDARY }} className="text-xs mt-1">{text}</p>
+        {state.phase === "ease" && state.test && (
+          <p style={{ color: TEXT_SECONDARY }} className="text-xs mt-1">First step done {breakDate(state.test)}.</p>
+        )}
+        {buttons && (
+          <div className="mt-2">
+            <p style={{ color: TEXT_MUTED }} className="text-[11px]">{rule.test.label}</p>
+            <div className="flex gap-1.5 mt-1 flex-wrap">
+              {options.map((o) => {
+                const on = picked === o.value;
+                return (
+                  <button key={o.value} aria-pressed={on} onClick={() => onPick(on ? null : o.value)}
+                          style={{ background: on ? ACCENT : "transparent", color: on ? ON_ACCENT : TEXT_SECONDARY, borderColor: on ? ACCENT : BORDER }}
+                          className="text-xs font-semibold px-3 py-1.5 rounded-lg border">{o.label}</button>
+                );
+              })}
+            </div>
+          </div>
         )}
       </div>
     </div>
@@ -862,6 +939,9 @@ function AppInner({ setThemeId }) {
   const [selectedExerciseId, setSelectedExerciseId] = useState(null);
   const [swapOpen, setSwapOpen] = useState(null);
   const [swapFree, setSwapFree] = useState({});
+  // "Do it anyway" on an exercise that is on a break: opens its set boxes on
+  // that day. Nothing is stored; logging the exercise is what counts.
+  const [breakAnyway, setBreakAnyway] = useState({});
 
   /* ------------------------------ Load state ----------------------------- */
 
@@ -1422,13 +1502,21 @@ function AppInner({ setThemeId }) {
 
   /* -------------------------------- Derived ------------------------------- */
 
+  // The break rule, worked out from the logged scores on every change. Nothing
+  // about it is stored, so correcting a score corrects everything.
+  const breakOn = useCallback((d) => {
+    const key = dateKey(d);
+    return shownBreak(breakStatesFor([key], log, programForDate)[key], key, todayKey);
+  }, [log, todayKey]);
+  const dayBreak = useMemo(() => breakOn(viewedDate), [breakOn, viewedDate]);
+
   const sections = useMemo(
     () => buildSections(
       viewedDate,
-      { weekType: "auto", gentler, overrides, hrMax: settings.hrMax, watchZones: watchZonesFor(viewedDate), record: rec },
+      { weekType: "auto", gentler, overrides, hrMax: settings.hrMax, watchZones: watchZonesFor(viewedDate), record: rec, breakPhase: dayBreak.phase },
       programForDate
     ),
-    [viewedDate, gentler, overrides, settings.hrMax, watchZonesFor, rec]
+    [viewedDate, gentler, overrides, settings.hrMax, watchZonesFor, rec, dayBreak.phase]
   );
   const info = useMemo(
     () => resolveSchedule(viewedDate, "auto", overrides, programForDate),
@@ -2180,7 +2268,7 @@ function AppInner({ setThemeId }) {
                               const r = await sendMagicLink(emailDraft);
                               setCodeSent(r.ok);
                               setAuthMsg(r.ok
-                                ? "Check your email. On this phone, type the 6-digit code below — the link opens in Safari instead of here."
+                                ? "Check your email. On this phone, type the 6-digit code below."
                                 : r.error);
                             }}
                             style={{ background: ACCENT, color: BG }}
@@ -2387,6 +2475,12 @@ function AppInner({ setThemeId }) {
         )}
       </div>
 
+      {(view === "today" || view === "train") && (
+        <BreakBanner rule={viewedProgram.breakRule} state={dayBreak} program={viewedProgram} dayKey={viewedKey}
+                     picked={rec?.choices?.[viewedProgram.breakRule?.test?.id]}
+                     onPick={(v) => setChoice(viewedProgram.breakRule.test, v)} />
+      )}
+
       {/* ------------------------------- Train -------------------------------- */}
       {view === "train" && trainSections.length === 0 && (
         <div className="px-4 max-w-md mx-auto">
@@ -2425,17 +2519,17 @@ function AppInner({ setThemeId }) {
             const inTrain = view === "train";
             const cat = CATS[section.cat] || CATS.check;
             const Icon = cat.Icon;
-            const plainIds = section.tasks.filter((t) => !t.type || t.type === "exercise").map((t) => t.id);
+            const plainIds = section.tasks.filter((t) => (!t.type || t.type === "exercise") && !t.paused).map((t) => t.id);
             const allDone = plainIds.length > 0 && plainIds.every((id) => rec?.done?.[id]);
             const hasTasks = section.tasks.length > 0;
-            const defaultOpen = !["strength", "mobility"].includes(section.key);
+            const defaultOpen = !["strength", "mobility"].includes(section.key) && !section.paused;
             const isOpen = inTrain || (sectionOpen[section.key] !== undefined ? sectionOpen[section.key] : defaultOpen);
             const toggle = hasTasks && !inTrain;
 
             // Today: strength collapses to a summary. The session itself is
             // logged in Train; ticks and "All" still work here unchanged.
             if (!inTrain && section.cat === "strength") {
-              const sTasks = section.tasks.filter((t) => t.type !== "notes" && !t.resultField);
+              const sTasks = countableTasks([section]);
               const sDone = sTasks.filter((t) => isTaskDone(t, rec)).length;
               return (
                 <div key={section.key} style={{ background: CARD, borderColor: BORDER }}
@@ -2447,9 +2541,11 @@ function AppInner({ setThemeId }) {
                         <h2 style={{ fontFamily: FONT_DISPLAY }} className="text-sm font-semibold truncate">{section.title}</h2>
                       </div>
                       <div className="flex items-center gap-3 shrink-0">
-                        <span style={{ fontFamily: FONT_MONO, color: TEXT_SECONDARY }} className="text-[11px]">
-                          {sDone}/{sTasks.length}
-                        </span>
+                        {section.paused ? <BreakBadge /> : (
+                          <span style={{ fontFamily: FONT_MONO, color: TEXT_SECONDARY }} className="text-[11px]">
+                            {sDone}/{sTasks.length}
+                          </span>
+                        )}
                         {plainIds.length > 0 && (
                           <button onClick={() => markSection(plainIds, !allDone)}
                                   style={{ color: cat.color }} className="text-[11px] font-semibold">
@@ -2461,6 +2557,7 @@ function AppInner({ setThemeId }) {
                     {(section.key === "activity" ? extrasSubtitle(info.activities) : section.subtitle) && (
                       <p style={{ color: TEXT_MUTED }} className="text-[12px] mt-1">{section.key === "activity" ? extrasSubtitle(info.activities) : section.subtitle}</p>
                     )}
+                    {section.breakNote && <p style={{ color: TEXT_SECONDARY }} className="text-[12px] mt-1">{section.breakNote}</p>}
                     <button onClick={() => { setView("train"); window.scrollTo(0, 0); }}
                             style={{ color: cat.color, borderColor: cat.color }}
                             className="mt-2.5 w-full text-xs font-semibold py-2 rounded-lg border flex items-center justify-center gap-1.5">
@@ -2488,6 +2585,7 @@ function AppInner({ setThemeId }) {
                       <h2 style={{ fontFamily: FONT_DISPLAY }} className="text-sm font-semibold truncate">{section.title}</h2>
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
+                      {section.paused && <BreakBadge />}
                       {plainIds.length > 0 && (
                         <button onClick={(e) => { e.stopPropagation(); markSection(plainIds, !allDone); }}
                                 style={{ color: cat.color }} className="text-[11px] font-semibold">
@@ -2502,6 +2600,7 @@ function AppInner({ setThemeId }) {
                   {(section.key === "activity" ? extrasSubtitle(info.activities) : section.subtitle) && (
                     <p style={{ color: TEXT_MUTED }} className="text-[12px] mt-1">{section.key === "activity" ? extrasSubtitle(info.activities) : section.subtitle}</p>
                   )}
+                  {section.breakNote && <p style={{ color: TEXT_SECONDARY }} className="text-[12px] mt-1">{section.breakNote}</p>}
                   {(() => {
                     if (inTrain || !viewedProgram.slots.includes(section.key) || !info.slots[section.key]) return null;
                     const blk = blocksFor(viewedProgram, section.key)[info.slots[section.key]];
@@ -2584,6 +2683,37 @@ function AppInner({ setThemeId }) {
                                 </button>
                               ))}
                             </div>
+                            {(() => {
+                              // The break rule's extra question, asked only at a score
+                              // that matters. A "yes" counts as breakAt (break-rule.js).
+                              const rule = viewedProgram.breakRule;
+                              const flag = rule && rule.scaleId === task.id && rule.flag;
+                              if (!flag || !has || value < rule.cautionAt) return null;
+                              const answer = rec?.choices?.[flag.id];
+                              return (
+                                <div data-break-flag="" className="mt-2.5 ml-8">
+                                  <p className="text-xs font-medium">{flag.label}</p>
+                                  <div className="flex gap-1.5 mt-1.5">
+                                    {[["yes", "Yes"], ["no", "No"]].map(([v, label]) => (
+                                      <button key={v} aria-pressed={answer === v}
+                                              onClick={() => setChoice(flag, answer === v ? null : v)}
+                                              style={{
+                                                background: answer === v ? cat.color : "transparent",
+                                                color: answer === v ? ON_ACCENT : TEXT_SECONDARY,
+                                                borderColor: answer === v ? cat.color : BORDER,
+                                              }}
+                                              className="text-xs font-semibold px-3 py-1.5 rounded-lg border">
+                                        {label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  {answer === "yes" && flag.advice && (
+                                    <p style={{ background: TINT.soft, color: ACCENT, borderColor: TINT.softBorder }}
+                                       className="text-[11px] mt-2 px-2 py-1 rounded-md border">{flag.advice}</p>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         );
                       }
@@ -2759,12 +2889,13 @@ function AppInner({ setThemeId }) {
                               {isSub ? <Repeat size={11} strokeWidth={3} color={ON_ACCENT} /> : checked && <Check size={12} strokeWidth={3} color={ON_ACCENT} />}
                             </span>
                             <div className="flex-1 min-w-0">
-                              <p style={{ color: checked && !isSub ? TEXT_MUTED : TEXT_PRIMARY, textDecoration: checked && !isSub ? "line-through" : "none" }}
+                              <p style={{ color: (checked && !isSub) || task.paused ? TEXT_MUTED : TEXT_PRIMARY, textDecoration: checked && !isSub ? "line-through" : "none" }}
                                  className="text-sm font-medium truncate">
                                 {isSub ? sub.name : task.name}
                               </p>
                               {!collapsible && <p style={{ fontFamily: FONT_MONO, color: TEXT_MUTED }} className="text-[11px] mt-0.5">{taskPresc}</p>}
                             </div>
+                            {task.paused && (section.cat === "strength" || !section.paused) && <BreakBadge />}
                             {inTrain ? null : collapsible ? (
                               <button onClick={(e) => { e.stopPropagation(); setExpanded((p) => ({ ...p, [task.id]: !open })); }}
                                       aria-label={open ? "Hide detail" : "Show detail"} aria-expanded={open}
@@ -2804,6 +2935,11 @@ function AppInner({ setThemeId }) {
                                 const last = moveLast && (!ownLast || moveLast.dateObj > ownLast.dateObj) ? moveLast : ownLast;
                                 const lastFromElsewhere = Boolean(last && last !== ownLast);
                                 const lastNote = lastExNotes[task.id];
+                                // On a break: the set boxes wait behind "Do it anyway". Sets
+                                // already logged today are never hidden.
+                                const anywayKey = `${viewedKey}:${task.id}`;
+                                const held = Boolean(task.paused) && !breakAnyway[anywayKey]
+                                  && !(rec?.loads?.[lk] || []).some((e) => e?.w != null || e?.r != null);
                                 return (
                                   <>
                                     {lastNote && (
@@ -2814,7 +2950,14 @@ function AppInner({ setThemeId }) {
                                       <p style={{ background: TINT.soft, color: ACCENT, borderColor: TINT.softBorder }}
                                          className="text-[11px] px-2 py-1 rounded-md border">📌 {viewedKey === todayKey ? "Today" : noteDateLabel(viewedKey)}: {rec.exNotes[task.id]}</p>
                                     )}
-                                    {last && (
+                                    {held && (
+                                      <button onClick={(e) => { e.stopPropagation(); setBreakAnyway((p) => ({ ...p, [anywayKey]: true })); }}
+                                              style={{ color: TEXT_SECONDARY, borderColor: BORDER }}
+                                              className="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg border">
+                                        Do it anyway
+                                      </button>
+                                    )}
+                                    {!held && last && (
                                       <p style={{ color: TEXT_MUTED }} className="text-[11px]">
                                         {lastFromElsewhere ? "Last (in another session): " : "Last: "}{last.entries.map((e) => (e?.w != null ? `${e.w}${e.r != null ? `×${e.r}` : ""}` : "–")).join(", ")}
                                         {" · "}{daysBetween(last.dateObj, viewedDate)}d ago
@@ -2825,7 +2968,7 @@ function AppInner({ setThemeId }) {
                                         First time doing this — no previous data
                                       </p>
                                     )}
-                                    <div className="flex gap-2 flex-wrap">
+                                    {!held && <div className="flex gap-2 flex-wrap">
                                       {Array.from({ length: count }).map((_, si) => {
                                         const wKey = `${lk}:${si}:w`, rKey = `${lk}:${si}:r`;
                                         const le = last?.entries?.[si];
@@ -2859,10 +3002,12 @@ function AppInner({ setThemeId }) {
                                           </div>
                                         );
                                       })}
-                                    </div>
+                                    </div>}
 
                                     {task.pattern && (() => {
-                                      const opts = variantsFor(task.pattern, {
+                                      // On a break the standard variants are the same kind of
+                                      // movement, so none is offered: the client types their own.
+                                      const opts = task.paused ? [] : variantsFor(task.pattern, {
                                         prescribedName: task.name,
                                         alsoToday: section.tasks.filter((t) => t.id !== task.id).map((t) => t.name),
                                         noGym: Boolean(section.noGym),
@@ -2907,7 +3052,7 @@ function AppInner({ setThemeId }) {
                                             <button onClick={(e) => { e.stopPropagation(); setSwapOpen(task.id); }}
                                                     style={{ color: TEXT_SECONDARY, borderColor: BORDER }}
                                                     className="text-[11px] font-semibold flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border">
-                                              <Repeat size={12} /> Swap exercise
+                                              <Repeat size={12} /> {task.paused ? "Choose a replacement" : "Swap exercise"}
                                             </button>
                                           ) : (
                                             <div className="space-y-1.5" onClick={(e) => e.stopPropagation()}>
@@ -2942,7 +3087,7 @@ function AppInner({ setThemeId }) {
                                               )}
                                               {!typing && opts.length === 0 && (
                                                 <p style={{ color: TEXT_MUTED }} className="text-[11px]">
-                                                  No alternatives available for this session.
+                                                  {task.paused ? "Type what you do instead." : "No alternatives available for this session."}
                                                 </p>
                                               )}
                                               {!typing && opts.map((v) => (
@@ -2976,7 +3121,7 @@ function AppInner({ setThemeId }) {
                                       );
                                     })()}
 
-                                    {task.altName && (
+                                    {!held && task.altName && (
                                       <button onClick={(e) => { e.stopPropagation(); toggleAlt(task.id, task.altName); }}
                                               style={{ color: isSub ? ON_ACCENT : cat.color, background: isSub ? cat.color : "transparent", borderColor: cat.color }}
                                               className="text-[11px] font-semibold flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border">
@@ -2984,7 +3129,7 @@ function AppInner({ setThemeId }) {
                                         {isSub ? `Doing: ${task.altName} — switch back` : `Easier option: ${task.altName}`}
                                       </button>
                                     )}
-                                    {task.altVideo && (
+                                    {!held && task.altVideo && (
                                       <a href={task.altVideo} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}
                                          style={{ color: TEXT_SECONDARY }} className="text-[11px] flex items-center gap-1">
                                         Watch the easier option <ExternalLink size={10} />
@@ -3055,6 +3200,7 @@ function AppInner({ setThemeId }) {
                 todayKey, today, moveSource, setMoveSource, swapBlock, setBlock, resetBlock,
                 editingBlock, setEditingBlock, addActivity, removeActivity, log, workouts: wearables.workouts,
                 hrMax: settings.hrMax, watchZonesFor, confirmPlannedWorkout, confirmExtraWorkout, dismissWorkout, recordSession,
+                breakOn,
                 setSkip, setWeekDeload, programForDate }}
         />
       )}
@@ -3411,6 +3557,15 @@ function CalendarView(p) {
   // inside the resolver, so calling it per render costs nothing.
   const selProgram = p.programForDate(p.calSelected);
   const selInfo = useMemo(() => resolveSchedule(p.calSelected, "auto", p.overrides, p.programForDate), [p.calSelected, p.overrides]);
+  // Which of the day's sessions and exercises are on a break: the same sections
+  // Today builds, so the two can never disagree.
+  const selPaused = useMemo(() => {
+    const phase = p.breakOn(p.calSelected).phase;
+    if (phase === "none") return {};
+    const secs = buildSections(p.calSelected,
+      { weekType: "auto", overrides: p.overrides, record: p.log[dateKey(p.calSelected)], breakPhase: phase }, p.programForDate);
+    return Object.fromEntries(secs.map((s) => [s.key, { all: Boolean(s.paused), ids: s.tasks.filter((t) => t.paused).map((t) => t.id) }]));
+  }, [p.calSelected, p.overrides, p.log, p.breakOn]);
   const block = selInfo.slots.strength ? blocksFor(selProgram, "strength")[selInfo.slots.strength] || null : null;
   const monthLabel = new Date(p.calYear, p.calMonth, 1).toLocaleDateString(undefined, { month: "long", year: "numeric" });
 
@@ -3626,6 +3781,7 @@ function CalendarView(p) {
                   <p style={{ fontFamily: FONT_DISPLAY }} className="text-xs font-semibold truncate">
                     {blk ? blk.label : `No ${meta.label.toLowerCase()}`}
                   </p>
+                  {selPaused[slotName]?.all && <BreakBadge />}
                   {selInfo.moved[slotName] && (
                     <span style={{ background: BADGE.moved.tint, color: BADGE.moved.text, borderColor: BADGE.moved.border }}
                           className="text-[10px] px-1.5 py-0.5 rounded-full border font-medium shrink-0">Moved</span>
@@ -3669,6 +3825,7 @@ function CalendarView(p) {
                   {blk.exercises.map((e) => (
                     <div key={e.id} className="flex items-center justify-between gap-2">
                       <span className="text-xs flex-1">{e.name}</span>
+                      {selPaused[slotName] && !selPaused[slotName].all && selPaused[slotName].ids.includes(e.id) && <BreakBadge />}
                       <span style={{ fontFamily: FONT_MONO, color: TEXT_MUTED }} className="text-[11px] shrink-0">{e.presc}</span>
                     </div>
                   ))}

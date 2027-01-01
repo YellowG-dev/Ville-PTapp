@@ -54,8 +54,9 @@ import {
   plannedChanged, extrasSubtitle, resultWritesFromWorkout,
 } from "./core/cardio.js";
 import {
-  loadWearables, connectUrl, syncVendor, buildRecovery, connectionLabel, loadGarminStatus, garminLabel, loadGarminData, fmtSleep, fmtNum,
+  loadWearables, connectUrl, syncVendor, buildRecovery, connectionLabel, loadGarminStatus, garminLabel, loadGarminData, loadFood, fmtSleep, fmtNum,
 } from "./core/wearables.js";
+import { foodByDay, foodFills, withFills, withoutMark, isFilled, foodLabel } from "./core/food.js";
 import { zonesOn, vo2Points, batterySeries, weeklyZoneMinutes } from "./core/garmin.js";
 
 /* --------------------------------- Config -------------------------------- */
@@ -929,6 +930,30 @@ function AppInner({ setThemeId }) {
     return () => { dead = true; document.removeEventListener("visibilitychange", onVisible); };
   }, [authUser, wearAllowed]);
   const watchZonesFor = useCallback((d) => zonesOn(garmin.zones, dateKey(d)), [garmin.zones]);
+  // Meals from MyFitnessPal, sent to the server by the client's own phone. Empty
+  // for everyone else. Read on open and when the app comes back to the front, so
+  // the day's numbers grow as meals are logged. Separate from the rest: a failed
+  // read keeps what is shown.
+  const [food, setFood] = useState(NO_FOOD);
+  useEffect(() => {
+    setFood(NO_FOOD);
+    if (!authUser) return undefined;
+    let dead = false;
+    let last = 0;
+    const load = async () => {
+      last = Date.now();
+      const rows = await loadFood(authUser.id);
+      if (!dead && rows) setFood(rows);
+    };
+    load();
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - last > 10 * 60 * 1000) load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { dead = true; document.removeEventListener("visibilitychange", onVisible); };
+  }, [authUser, wearAllowed]);
+  const foodDays = useMemo(() => foodByDay(food, authUser?.id), [food, authUser]);
+  const foodLine = foodLabel(food);
   const connByVendor = useMemo(() => {
     const out = {};
     (wearables.connections || []).forEach((c) => (out[c.vendor] = c));
@@ -1166,7 +1191,10 @@ function AppInner({ setThemeId }) {
       const n = parseNumberInput(raw);
       if (n !== null) numbers[id] = n;
       else delete numbers[id];
-      return { ...r, numbers };
+      // A number the app filled in becomes the client's own once they change it.
+      // Tapping in and out changes nothing, so the field keeps following the meals.
+      const next = { ...r, numbers };
+      return numbers[id] === r.numbers?.[id] ? next : withoutMark(next, id);
     });
   }, [persist]);
 
@@ -1494,6 +1522,41 @@ function AppInner({ setThemeId }) {
       return next;
     });
   }, [cloudMerged, authUser, ouraSteps, log, overrides, settings.hrMax, today]);
+
+  // Food: the same days and the same merge gate as the steps above. Writes only
+  // into an empty field or over a number it wrote itself (core/food.js), and only
+  // where that day's own programme has the field.
+  useEffect(() => {
+    if (!cloudMerged || !authUser) return;
+    const fills = {};
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(today);
+      d.setDate(d.getDate() - i);
+      const key = dateKey(d);
+      const dayRec = log[key] || null;
+      const wanted = foodFills(dayRec, foodDays[key]);
+      if (!Object.keys(wanted).length) continue;
+      const fields = new Set(buildSections(
+        d,
+        { weekType: "auto", gentler: Boolean(dayRec?.gentler), overrides, hrMax: settings.hrMax, record: dayRec },
+        programForDate
+      ).flatMap((s) => s.tasks).filter((t) => t.type === "number").map((t) => t.id));
+      if (Object.keys(wanted).some((id) => fields.has(id))) fills[key] = fields;
+    }
+    if (!Object.keys(fills).length) return;
+    setLog((prev) => {
+      let next = prev;
+      for (const [key, fields] of Object.entries(fills)) {
+        // Worked out again on the latest state: a number typed since the render wins.
+        const fresh = Object.fromEntries(Object.entries(foodFills(next[key], foodDays[key])).filter(([id]) => fields.has(id)));
+        if (!Object.keys(fresh).length) continue;
+        next = { ...next, [key]: withFills(next[key], fresh) };
+        queueLogDay(key, next[key]);
+      }
+      if (next !== prev) store.saveJSON("log", next);
+      return next;
+    });
+  }, [cloudMerged, authUser, foodDays, log, overrides, settings.hrMax, today]);
 
   const removeActivity = useCallback((d, id) => {
     const key = dateKey(d);
@@ -2192,6 +2255,17 @@ function AppInner({ setThemeId }) {
                         </p>
                       </div>
                     )}
+                    {foodLine && (
+                      <div className="mb-1.5" data-food-status="">
+                        <p className="text-[11px] font-medium">MyFitnessPal</p>
+                        <p style={{ color: foodLine.warn ? ACCENT : TEXT_MUTED }} className="text-[11px]">
+                          {foodLine.warn ? "⚠ " : ""}{foodLine.text}
+                        </p>
+                        <p style={{ color: TEXT_MUTED }} className="text-[11px]">
+                          Sent by HC Webhook on your phone. A number you type yourself always stays.
+                        </p>
+                      </div>
+                    )}
                     {wearMsg && (
                       <p style={{ color: TEXT_MUTED }} className="text-[11px] mt-1">{wearMsg}</p>
                     )}
@@ -2821,6 +2895,7 @@ function AppInner({ setThemeId }) {
                         const met = targetMet(task, rec);
                         const dotColor = met === true ? OK_COLOR : cat.color;
                         const diff = has && task.target != null ? Math.round(value - task.target) : null;
+                        const fedDay = foodDays[viewedKey]?.numbers[task.id] !== undefined ? foodDays[viewedKey] : null;
                         return (
                           <div key={task.id} style={border} className="flex items-center gap-3 px-4 py-3">
                             <span style={{ background: has ? dotColor : "transparent", borderColor: has ? dotColor : BORDER }}
@@ -2834,6 +2909,11 @@ function AppInner({ setThemeId }) {
                                 {task.presc}
                                 {diff != null && ` · ${diff > 0 ? "+" : ""}${diff}`}
                               </p>
+                              {isFilled(rec, task.id) && (
+                                <p data-filled="" style={{ color: TEXT_MUTED }} className="text-[11px]">
+                                  MyFitnessPal{fedDay ? ` · ${fedDay.meals} ${fedDay.meals === 1 ? "meal" : "meals"}` : ""}
+                                </p>
+                              )}
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <input type="text" inputMode={task.unit === TIME_UNIT ? "text" : "decimal"}
@@ -2841,7 +2921,12 @@ function AppInner({ setThemeId }) {
                                      placeholder={task.unit}
                                      value={loadDrafts[draftKey] ?? (has ? (task.unit === TIME_UNIT ? formatTime(value) : String(value)) : "")}
                                      onChange={(e) => setLoadDrafts((p2) => ({ ...p2, [draftKey]: e.target.value }))}
-                                     onBlur={(e) => commitNumber(task.id, e.target.value)}
+                                     onBlur={(e) => {
+                                       commitNumber(task.id, e.target.value);
+                                       // A cleared field fills itself again from the meals: show that,
+                                       // not the emptiness that was typed.
+                                       if (fedDay) setLoadDrafts((p2) => { const n = { ...p2 }; delete n[draftKey]; return n; });
+                                     }}
                                      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
                                      style={{ fontFamily: FONT_MONO, borderColor: BORDER, background: BG, color: TEXT_PRIMARY }}
                                      className={`${task.unit === TIME_UNIT ? "w-20" : "w-16"} text-right text-sm px-2 py-1 rounded-md border`} />
@@ -3426,6 +3511,7 @@ function ChartCard({ title, note, data, color, domain, unit, kind, totalWindow, 
 /* ----------------------------- Garmin's charts ---------------------------- */
 
 const NO_GARMIN = { on: false, vo2: [], days: [], zones: [], workouts: [] };
+const NO_FOOD = [];
 
 function GarminCard({ title, value, legend, note, height = 150, children }) {
   const { CARD, BORDER, TEXT_SECONDARY, TEXT_MUTED, FONT_DISPLAY, FONT_MONO } = useTheme();

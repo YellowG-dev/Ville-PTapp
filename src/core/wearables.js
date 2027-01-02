@@ -338,6 +338,47 @@ export async function loadFood(userId) {
   }
 }
 
+/**
+ * This person's weekly reviews, newest week first, or null when the read failed, so
+ * the caller keeps what it had. Everyone without reviews gets an empty list.
+ */
+export async function loadReviews(userId) {
+  const c = getClient();
+  if (!c || !isConfigured() || !userId) return null;
+  try {
+    const { data, error } = await c
+      .from("weekly_reviews")
+      .select("user_id, week_start, review, created_at, cleared_at")
+      .eq("user_id", userId)
+      .order("week_start", { ascending: false })
+      .limit(60);
+    return error ? null : data || [];
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * Marks one review as read. True only when the server gives exactly that one row
+ * back: an update it refuses returns no error and no row, so `error` alone would
+ * read as saved.
+ */
+export async function clearReview(userId, week) {
+  const c = getClient();
+  if (!c || !isConfigured() || !userId || !week) return false;
+  try {
+    const { data, error } = await c
+      .from("weekly_reviews")
+      .update({ cleared_at: new Date().toISOString() })
+      .eq("user_id", userId)
+      .eq("week_start", week)
+      .select("week_start");
+    return !error && Array.isArray(data) && data.length === 1;
+  } catch (e) {
+    return false;
+  }
+}
+
 // The longest normal gap between two runs is 11 hours (21:17 to 08:17). Past
 // this, at least two runs have been missed: also the only sign of a run that never
 // reached the function, because then no error is written.

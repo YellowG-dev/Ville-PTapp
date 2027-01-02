@@ -54,9 +54,10 @@ import {
   plannedChanged, extrasSubtitle, resultWritesFromWorkout,
 } from "./core/cardio.js";
 import {
-  loadWearables, connectUrl, syncVendor, buildRecovery, connectionLabel, loadGarminStatus, garminLabel, loadGarminData, loadFood, fmtSleep, fmtNum,
+  loadWearables, connectUrl, syncVendor, buildRecovery, connectionLabel, loadGarminStatus, garminLabel, loadGarminData, loadFood, loadReviews, clearReview, fmtSleep, fmtNum,
 } from "./core/wearables.js";
 import { foodByDay, foodFills, withFills, withoutMark, isFilled, foodLabel } from "./core/food.js";
+import { readReviews, cardReview, pastReviews, weekLabel } from "./core/weekly-review.js";
 import { zonesOn, vo2Points, batterySeries, weeklyZoneMinutes } from "./core/garmin.js";
 
 /* --------------------------------- Config -------------------------------- */
@@ -385,6 +386,109 @@ function BreakBanner({ rule, state, program, dayKey, picked, onPick }) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Everything in a weekly review after its summary. Today and Progress both draw it
+ * with this. Plain text throughout, and a part with nothing in it is not drawn.
+ */
+function ReviewText({ review, theme }) {
+  const { TEXT_SECONDARY, TEXT_PRIMARY } = theme;
+  const part = (title, body) => (
+    <div className="mt-3">
+      <h3 style={{ color: TEXT_PRIMARY }} className="text-xs font-semibold">{title}</h3>
+      {body}
+    </div>
+  );
+  const points = (list) => (
+    <ul className="list-disc pl-4 mt-1 space-y-1">{list.map((t, i) => <li key={i}>{t}</li>)}</ul>
+  );
+  return (
+    <div data-review-text="" style={{ color: TEXT_SECONDARY }} className="text-xs leading-relaxed">
+      {review.good.length > 0 && part("What went well", points(review.good))}
+      {review.stand.length > 0 && part("Where you stand", points(review.stand))}
+      {review.last && part("Last week's ideas", <p className="mt-1">{review.last}</p>)}
+      {review.ideas.length > 0 && part("Ideas for this week", (
+        <ol className="list-decimal pl-4 mt-1 space-y-1">
+          {review.ideas.map((idea, i) => (
+            <li key={i}>
+              <span style={{ color: TEXT_PRIMARY }} className="font-semibold">{idea.title}</span>
+              {idea.text && ` ${idea.text}`}
+            </li>
+          ))}
+        </ol>
+      ))}
+      {review.pick && (
+        <p className="mt-3">
+          <span style={{ color: TEXT_PRIMARY }} className="font-semibold">If you only do one: {review.pick.title}.</span>
+          {review.pick.why && ` ${review.pick.why}`}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** The newest weekly review on top of Today, until Done. Starts closed. */
+function WeekReviewCard({ review, theme, onDone }) {
+  const { CARD, BORDER, ACCENT, TEXT_SECONDARY, TEXT_MUTED, ON_ACCENT, FONT_DISPLAY } = theme;
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const done = async () => {
+    if (busy) return;
+    setBusy(true);
+    setFailed(false);
+    const saved = await onDone(review.week);
+    setBusy(false);
+    setFailed(!saved);
+  };
+  return (
+    <div data-week-review={review.week} style={{ background: CARD, borderColor: BORDER, borderLeftColor: ACCENT }}
+         className="rounded-2xl border border-l-4 px-4 py-3 mt-3 break-words">
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 style={{ fontFamily: FONT_DISPLAY }} className="text-sm font-semibold">Your week</h2>
+        <span style={{ color: TEXT_MUTED }} className="text-[11px] shrink-0">{weekLabel(review.week)}</span>
+      </div>
+      <p style={{ color: TEXT_SECONDARY }} className="text-xs mt-1">{review.summary}</p>
+      {open
+        ? <ReviewText review={review} theme={theme} />
+        : review.pick && (
+          <p style={{ color: TEXT_SECONDARY }} className="text-xs mt-1">If you only do one: {review.pick.title}</p>
+        )}
+      <div className="flex gap-1.5 mt-3">
+        <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+                style={{ borderColor: BORDER }}
+                className="flex-1 min-h-[44px] text-xs font-semibold rounded-lg border">{open ? "Close" : "Read"}</button>
+        <button type="button" onClick={done} disabled={busy} aria-busy={busy}
+                style={{ background: ACCENT, color: ON_ACCENT, opacity: busy ? 0.6 : 1 }}
+                className="flex-1 min-h-[44px] text-xs font-semibold rounded-lg">{busy ? "Saving…" : "Done"}</button>
+      </div>
+      {failed && (
+        <p role="alert" style={{ color: ACCENT }} className="text-[11px] mt-2">
+          Could not save. Try again when you are online.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** One earlier review in Progress: week and summary, a tap shows the rest. */
+function PastReview({ review, theme }) {
+  const { TEXT_SECONDARY, TEXT_MUTED } = theme;
+  const [open, setOpen] = useState(false);
+  return (
+    <div data-past-review={review.week} className="break-words">
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+              className="w-full min-h-[44px] text-left flex items-center justify-between gap-2">
+        <span className="min-w-0">
+          <span style={{ color: TEXT_MUTED }} className="block text-[11px]">{weekLabel(review.week)}</span>
+          <span style={{ color: TEXT_SECONDARY }} className="block text-xs mt-0.5">{review.summary}</span>
+        </span>
+        <ChevronDown size={16} style={{ color: TEXT_MUTED, transform: open ? "rotate(180deg)" : "none", transition: "transform 200ms", flexShrink: 0 }} />
+      </button>
+      {open && <ReviewText review={review} theme={theme} />}
     </div>
   );
 }
@@ -954,6 +1058,44 @@ function AppInner({ setThemeId }) {
   }, [authUser, wearAllowed]);
   const foodDays = useMemo(() => foodByDay(food, authUser?.id), [food, authUser]);
   const foodLine = foodLabel(food);
+  // Weekly reviews, written on the server for one person. Empty for everyone else.
+  // Kept in memory only. Follows the user's id, not the user object: signing in is
+  // announced again each time the app comes to the front, and that must not empty
+  // the card while there is no connection.
+  const reviewUser = authUser?.id || null;
+  const [reviewRows, setReviewRows] = useState(NO_REVIEWS);
+  const reviewsCleared = useRef(0);
+  useEffect(() => {
+    setReviewRows(NO_REVIEWS);
+    if (!reviewUser) return undefined;
+    let dead = false;
+    let last = 0;
+    const load = async () => {
+      last = Date.now();
+      const before = reviewsCleared.current;
+      const rows = await loadReviews(reviewUser);
+      // Done was saved while this read was out: its rows may be from before that.
+      if (!dead && rows && before === reviewsCleared.current) setReviewRows(rows);
+    };
+    load();
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && Date.now() - last > 10 * 60 * 1000) load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { dead = true; document.removeEventListener("visibilitychange", onVisible); };
+  }, [reviewUser]);
+  const reviews = useMemo(() => readReviews(reviewRows, reviewUser), [reviewRows, reviewUser]);
+  const weekReview = cardReview(reviews, todayKey);
+  const earlierReviews = pastReviews(reviews, todayKey);
+  // Like every other write to the cloud, this waits for a current C1.
+  const finishReview = async (week) => {
+    if (!c1Current || !(await clearReview(reviewUser, week))) return false;
+    reviewsCleared.current += 1;
+    const at = new Date().toISOString();
+    setReviewRows((rows) => rows.map((r) => (
+      r && r.user_id === reviewUser && r.week_start === week ? { ...r, cleared_at: at } : r)));
+    return true;
+  };
   const connByVendor = useMemo(() => {
     const out = {};
     (wearables.connections || []).forEach((c) => (out[c.vendor] = c));
@@ -2006,6 +2148,12 @@ function AppInner({ setThemeId }) {
   const dateLabel = viewedDate.toLocaleDateString(undefined, {
     weekday: "long", day: "numeric", month: "long",
   });
+  const reviewSection = earlierReviews.length > 0 && (
+    <Section title="Weekly reviews" color={ACCENT}
+             subtitle={`${earlierReviews.length} review${earlierReviews.length === 1 ? "" : "s"}`}>
+      {earlierReviews.map((r) => <PastReview key={r.week} review={r} theme={activeTheme} />)}
+    </Section>
+  );
   const size = 88, stroke = 8;
   const radius = (size - stroke) / 2;
   const circ = 2 * Math.PI * radius;
@@ -2431,6 +2579,9 @@ function AppInner({ setThemeId }) {
                           style={{ color: TEXT_MUTED }} className="text-xs font-semibold">Later</button>
                 </div>
               </div>
+            )}
+            {dayOffset === 0 && weekReview && (
+              <WeekReviewCard key={weekReview.week} review={weekReview} theme={activeTheme} onDone={finishReview} />
             )}
             {/* Sick / travel / injured. One tap clears the day's training
                 everywhere; tapping the active reason again restores it. */}
@@ -3294,13 +3445,16 @@ function AppInner({ setThemeId }) {
       {view === "history" && (
         <div className="px-4 max-w-md mx-auto space-y-3">
           {historyRows.length === 0 && !recovery ? (
-            <div style={{ background: CARD, borderColor: BORDER }} className="rounded-2xl border p-6 text-center">
-              <CalendarDays size={22} style={{ color: TEXT_MUTED }} className="mx-auto mb-2" />
-              <p className="text-sm font-medium">Nothing here yet</p>
-              <p style={{ color: TEXT_MUTED }} className="text-xs mt-1">
-                Tick off today and come back — your trends build up day by day.
-              </p>
-            </div>
+            <>
+              <div style={{ background: CARD, borderColor: BORDER }} className="rounded-2xl border p-6 text-center">
+                <CalendarDays size={22} style={{ color: TEXT_MUTED }} className="mx-auto mb-2" />
+                <p className="text-sm font-medium">Nothing here yet</p>
+                <p style={{ color: TEXT_MUTED }} className="text-xs mt-1">
+                  Tick off today and come back — your trends build up day by day.
+                </p>
+              </div>
+              {reviewSection}
+            </>
           ) : (
             <>
               <div className="grid grid-cols-3 gap-2">
@@ -3357,6 +3511,8 @@ function AppInner({ setThemeId }) {
                   </p>
                 </div>
               )}
+
+              {reviewSection}
 
               {garminCharts.battery.length > 0 && <BatteryCard data={garminCharts.battery} />}
               {garminCharts.vo2.length > 0 && <Vo2Card data={garminCharts.vo2} targets={garminCharts.vo2Targets} />}
@@ -3512,6 +3668,7 @@ function ChartCard({ title, note, data, color, domain, unit, kind, totalWindow, 
 
 const NO_GARMIN = { on: false, vo2: [], days: [], zones: [], workouts: [] };
 const NO_FOOD = [];
+const NO_REVIEWS = [];
 
 function GarminCard({ title, value, legend, note, height = 150, children }) {
   const { CARD, BORDER, TEXT_SECONDARY, TEXT_MUTED, FONT_DISPLAY, FONT_MONO } = useTheme();

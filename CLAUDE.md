@@ -75,6 +75,7 @@ node test-food.mjs                   # MUST end "0 failed" — meals fill empty 
 node test-consent.mjs                # MUST end "0 failed" — nothing reaches the cloud without consent C1
 node test-break-rule.mjs             # MUST end "0 failed" — sessions pause by a daily score; no rule, no change
 node test-break-rule-app.mjs         # MUST end "0 failed" — the break rule on screen
+node test-weekly-review.mjs          # MUST end "0 failed" — the weekly review on Today and in Progress; no reviews, no change
 npm run build                        # esbuild + tailwind, both, already wired
 ```
 

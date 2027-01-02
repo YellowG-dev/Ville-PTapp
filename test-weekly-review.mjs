@@ -207,6 +207,16 @@ async function boot(rows, { code = bundle, log = LOG, consentFails = false, nigh
   return a;
 }
 
+/** The filled button on the card. The other one must be outlined, in the same size. */
+function filledButton(a) {
+  const both = [...a.card().querySelectorAll("button")];
+  const filled = both.filter((b) => b.style.background || b.style.backgroundColor);
+  assert.equal(filled.length, 1);
+  assert.equal(both[0].className, both[1].className);
+  assert.ok(both.every((b) => /\bborder\b/.test(b.className)));
+  return filled[0].textContent;
+}
+
 /** Every screen, as drawn. Closes the window: this test opens many. */
 async function screens(a) {
   const out = { Today: a.html() };
@@ -264,11 +274,13 @@ const scenarios = {
       assert.equal(a.button("Read", c()).getAttribute("aria-expanded"), "false");
       assert.ok([...c().querySelectorAll("button")].every((b) => /\bmin-h-\[44px\]/.test(b.className)));
     });
+    ok("closed: Read is the filled button, Done is outlined", () => assert.equal(filledButton(a), "Read"));
     await a.tap("Read", c());
+    ok("open: Done is the filled button, Close is outlined", () => assert.equal(filledButton(a), "Done"));
     ok("open: every part, in order", () => {
       assert.equal(c().textContent, `Your week${weekLabel(LAST)}A good week.`
         + "What went wellPoint one.Point two.Where you standPoint three.Last week's ideasYou tried it."
-        + "Ideas for this weekIdea one Reason one.Idea two Reason two."
+        + "Ideas for this weekIdea one. Reason one.Idea two. Reason two."
         + "If you only do one: Idea two. It is the easiest.CloseDone");
       assert.equal(c().querySelectorAll("ol > li").length, 2);
       assert.equal(a.button("Close", c()).getAttribute("aria-expanded"), "true");
@@ -320,7 +332,7 @@ const scenarios = {
     ok("a tap there opens the same full text, without Read or Done", () => {
       assert.equal(a.past()[0].querySelector("[data-review-text]").textContent,
         "What went wellPoint one.Point two.Where you standPoint three.Last week's ideasYou tried it."
-        + "Ideas for this weekIdea one Reason one.Idea two Reason two.If you only do one: Idea two. It is the easiest.");
+        + "Ideas for this weekIdea one. Reason one.Idea two. Reason two.If you only do one: Idea two. It is the easiest.");
       assert.equal(a.past()[0].querySelectorAll("button").length, 1);
     });
     await wait(2800); // past the upload debounce
@@ -399,7 +411,25 @@ const scenarios = {
 
     const wrong = await boot([review(LAST, { review: { summary: "Odd.", good: "text", stand: [1, null, "Fine."], last: {}, ideas: [null, { title: 5 }, { title: "Kept" }], pick: { idea: "1" } } }), review(BEFORE, { review: 7 }), null]);
     await wrong.tap("Read", wrong.card());
-    ok("wrong kinds: what can be shown is shown", () => { assert.equal(wrong.card().textContent, `Your week${weekLabel(LAST)}Odd.Where you standFine.Ideas for this weekKeptCloseDone`); assert.deepEqual(wrong.errors, []); });
+    ok("wrong kinds: what can be shown is shown", () => { assert.equal(wrong.card().textContent, `Your week${weekLabel(LAST)}Odd.Where you standFine.Ideas for this weekKept.CloseDone`); assert.deepEqual(wrong.errors, []); });
+
+    const ends = ["Plain", "Stop.", "Wow!", "Why?"];
+    const stops = await boot(ends.map((_, i) => review(K(sinceMonday + 7 * (i + 1)), {
+      review: { summary: "S.", ideas: ends.map((title) => ({ title, text: "Reason." })), pick: { idea: i + 1, why: "Because." } },
+    })));
+    await stops.tap("Read", stops.card());
+    const shown = [stops.card().querySelector("[data-review-text]")];
+    await stops.tap("Progress");
+    await stops.click(stops.section().querySelector("button"));
+    for (const r of stops.past()) { await stops.click(r.querySelector("button")); shown.push(r.querySelector("[data-review-text]")); }
+    ok("a title gets a full stop, in the list and in the last line, unless it ends with . ! or ?", () => {
+      const want = ["Plain.", "Stop.", "Wow!", "Why?"];
+      shown.forEach((el, i) => {
+        assert.deepEqual([...el.querySelectorAll("li")].map((li) => li.textContent), want.map((t) => `${t} Reason.`));
+        assert.equal(el.lastElementChild.textContent, `If you only do one: ${want[i]} Because.`);
+      });
+      assert.equal(shown.length, 4);
+    });
 
     const code = "<b>bold</b><script>window.bad = 1</script>";
     const html = await boot([review(LAST, { review: { summary: code, good: [code], stand: [code], last: code, ideas: [{ title: code, text: code }], pick: { idea: 1, why: code } } })], { log: {} });

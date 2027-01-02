@@ -390,6 +390,9 @@ function BreakBanner({ rule, state, program, dayKey, picked, onPick }) {
   );
 }
 
+/** An idea's title as a sentence: with a full stop, unless it already ends like one. */
+const asSentence = (title) => (/[.!?]$/.test(title) ? title : `${title}.`);
+
 /**
  * Everything in a weekly review after its summary. Today and Progress both draw it
  * with this. Plain text throughout, and a part with nothing in it is not drawn.
@@ -414,7 +417,7 @@ function ReviewText({ review, theme }) {
         <ol className="list-decimal pl-4 mt-1 space-y-1">
           {review.ideas.map((idea, i) => (
             <li key={i}>
-              <span style={{ color: TEXT_PRIMARY }} className="font-semibold">{idea.title}</span>
+              <span style={{ color: TEXT_PRIMARY }} className="font-semibold">{asSentence(idea.title)}</span>
               {idea.text && ` ${idea.text}`}
             </li>
           ))}
@@ -422,7 +425,7 @@ function ReviewText({ review, theme }) {
       ))}
       {review.pick && (
         <p className="mt-3">
-          <span style={{ color: TEXT_PRIMARY }} className="font-semibold">If you only do one: {review.pick.title}.</span>
+          <span style={{ color: TEXT_PRIMARY }} className="font-semibold">If you only do one: {asSentence(review.pick.title)}</span>
           {review.pick.why && ` ${review.pick.why}`}
         </p>
       )}
@@ -444,6 +447,10 @@ function WeekReviewCard({ review, theme, onDone }) {
     setBusy(false);
     setFailed(!saved);
   };
+  // The filled button is the next step: Read while closed, Done once it is open.
+  // Both have a border, so neither changes size when they trade places.
+  const filled = { background: ACCENT, color: ON_ACCENT, borderColor: ACCENT };
+  const outlined = { borderColor: BORDER };
   return (
     <div data-week-review={review.week} style={{ background: CARD, borderColor: BORDER, borderLeftColor: ACCENT }}
          className="rounded-2xl border border-l-4 px-4 py-3 mt-3 break-words">
@@ -459,11 +466,11 @@ function WeekReviewCard({ review, theme, onDone }) {
         )}
       <div className="flex gap-1.5 mt-3">
         <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
-                style={{ borderColor: BORDER }}
+                style={open ? outlined : filled}
                 className="flex-1 min-h-[44px] text-xs font-semibold rounded-lg border">{open ? "Close" : "Read"}</button>
         <button type="button" onClick={done} disabled={busy} aria-busy={busy}
-                style={{ background: ACCENT, color: ON_ACCENT, opacity: busy ? 0.6 : 1 }}
-                className="flex-1 min-h-[44px] text-xs font-semibold rounded-lg">{busy ? "Saving…" : "Done"}</button>
+                style={{ ...(open ? filled : outlined), opacity: busy ? 0.6 : 1 }}
+                className="flex-1 min-h-[44px] text-xs font-semibold rounded-lg border">{busy ? "Saving…" : "Done"}</button>
       </div>
       {failed && (
         <p role="alert" style={{ color: ACCENT }} className="text-[11px] mt-2">
